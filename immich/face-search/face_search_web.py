@@ -193,14 +193,14 @@ def _search_immich(embedding: list[float], top_k: int, accounts: list[Account]) 
     )
     cur = conn.cursor()
     cur.execute("""
-        SELECT p.id, p.name, p."ownerId",
+        SELECT p."personGroupId", p.name, p."ownerId",
                min(fs.embedding <=> %s::vector) as distance,
                count(af.id) as face_count
         FROM face_search fs
         JOIN asset_face af ON af.id = fs."faceId"
-        JOIN person p ON p.id = af."personId"
+        JOIN person p ON p."personGroupId" = af."personGroupId"
         WHERE p."ownerId" = ANY(%s::uuid[])
-        GROUP BY p.id, p.name, p."ownerId"
+        GROUP BY p."personGroupId", p.name, p."ownerId"
         ORDER BY distance ASC
         LIMIT %s
     """, (vec_str, owner_ids, top_k))
