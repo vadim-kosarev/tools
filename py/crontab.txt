@@ -1,2 +1,4 @@
 30 0 * * * "C:\Program Files\Python312\python.exe" findDuplicates.v.1.0.py --csv findDuplicates.csv --delete --no-confirm --keep-last X:\YD-Photos\Sorted
 50 23 * * * "C:\Program Files\Python312\python.exe" _sort_ydisk_photos.py
+
+0 8 * * 0 "C:\Program Files\Python312\python.exe" find_dups_safe.py Y:\ --csv find_dups_safe_Y.csv --skip-hidden
