@@ -24,7 +24,6 @@ import sys
 import time
 from collections import defaultdict
 
-from tqdm import tqdm
 
 PART = 64 * 1024          # размер блока для частичного хэша
 CHUNK = 4 * 1024 * 1024   # размер блока для полного хэша
@@ -126,11 +125,17 @@ def walk(roots, skip_hidden, min_size, exclude, skip_files=()):
 
 
 def refine(conn, groups, kind, hasher, desc):
-    """groups: {key: [(path,size,mtime)]} -> новые группы по хэшу (только с >1 файлом)."""
+    """groups: {key: [(path,size,mtime)]} -> новые группы по хэшу (только с >1 файлом).
+    Прогресс пишется в лог раз в минуту (видно и в запланированной задаче без консоли)."""
     items = [(p, s, m) for g in groups.values() for (p, s, m) in g]
+    total = len(items)
+    total_bytes = sum(s for _, s, _ in items) or 1
     out = defaultdict(list)
     done = 0
-    for p, s, m in tqdm(items, desc=desc, unit="file", mininterval=5):
+    bytes_done = 0
+    t0 = last = time.time()
+    log.info("%s: старт, файлов %d, %.1f ГБ", desc, total, total_bytes / 1e9)
+    for i, (p, s, m) in enumerate(items, 1):
         try:
             h = cached(conn, p, kind, s, m)
             if h is None:
@@ -142,7 +147,17 @@ def refine(conn, groups, kind, hasher, desc):
             out[(s, h)].append((p, s, m))
         except OSError as e:
             log.warning("read %s: %s", p, e)
+        bytes_done += s
+        now = time.time()
+        if now - last >= 60:
+            last = now
+            el = now - t0
+            pct = 100.0 * bytes_done / total_bytes
+            eta = el * (total_bytes - bytes_done) / bytes_done if bytes_done else 0
+            log.info("%s: %d/%d файлов, %.1f%% по объёму, прошло %.0f мин, осталось ~%.0f мин",
+                     desc, i, total, pct, el / 60, eta / 60)
     conn.commit()
+    log.info("%s: готово за %.0f мин", desc, (time.time() - t0) / 60)
     return {k: v for k, v in out.items() if len(v) > 1}
 
 
@@ -152,12 +167,16 @@ def main():
     ap.add_argument("--csv", default="dups_report.csv", help="Файл отчёта")
     ap.add_argument("--db", default=None,
                     help="Файл кэша SQLite (по умолчанию: find_dups_safe.sqlite3 в корне первого сканируемого каталога, напр. Y:\)")
+    ap.add_argument("--log", default=None, help="Файл лога с прогрессом (по умолчанию рядом с --csv, *.log)")
     ap.add_argument("--min-size", type=int, default=1, help="Минимальный размер в байтах (по умолчанию 1: пустые игнорируются)")
     ap.add_argument("--skip-hidden", action="store_true", help="Пропускать скрытые (с точкой) файлы и папки")
     ap.add_argument("--exclude", action="append", default=[], help="Имя папки, которую пропускать (повторяемый)")
     args = ap.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    log_path = args.log or os.path.splitext(args.csv)[0] + ".log"
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s",
+                        handlers=[logging.StreamHandler(), logging.FileHandler(log_path, mode="w", encoding="utf-8")])
+    log.info("лог: %s", log_path)
     t0 = time.time()
     exclude = {x.lower() for x in args.exclude}
     if args.db is None:
