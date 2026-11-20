@@ -27,7 +27,7 @@ from collections import defaultdict
 
 PART = 64 * 1024          # размер блока для частичного хэша
 CHUNK = 4 * 1024 * 1024   # размер блока для полного хэша
-SKIP_DIRS = {"$recycle.bin", "system volume information"}
+SKIP_DIRS = {"$recycle.bin", "system volume information", "_dups_quarantine"}
 
 log = logging.getLogger("find_dups_safe")
 
