@@ -28,6 +28,7 @@ mindmap
       download-vk-video
     Автоматизация
       cron-win (cron поверх Task Scheduler)
+      win-lang-indicator (раскладка в трее)
     Разное
       py (конвертация, теги, дубликаты)
       raif.xml-to-1c (выписки банка -> 1С)
@@ -75,6 +76,7 @@ mindmap
 | Проект | Описание |
 | --- | --- |
 | [`cron-win/`](cron-win/README.md) | PowerShell-скрипт, синхронизирующий `crontab.txt`-файлы (в стиле unix cron) с задачами Windows Task Scheduler |
+| [`win-lang-indicator/`](win-lang-indicator/README.md) | Индикатор раскладки клавиатуры в трее (EN/RU, переключение по клику) — замена пропавшего системного индикатора Windows 11 |
 
 ## Разное
 
