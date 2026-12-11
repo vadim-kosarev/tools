@@ -142,9 +142,10 @@ services:
       KEEP_DAYS: 28
       TZ: Europe/Moscow
     entrypoint: [ "sh", "-c" ]
-    command: [ "while true; do sh /backup.sh; sleep 604800; done" ]
+    command: [ "sh /schedule.sh" ]
     volumes:
       - ./postgres-backup/backup.sh:/backup.sh:ro
+      - ./postgres-backup/schedule.sh:/schedule.sh:ro
       - ${FRIGATE_MEDIA_PATH}/backups/postgres:/backups
     networks:
       - docker-network
