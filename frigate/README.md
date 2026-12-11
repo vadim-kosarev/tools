@@ -26,8 +26,8 @@ docker compose up -d
 Настроен автоматический бэкап через контейнер `postgres-backup` (образ `postgres:18`,
 скрипт `postgres-backup/backup.sh`):
 - `pg_dumpall` стримится напрямую в `gzip -9` (без промежуточного `.sql` на диске)
-- Расписание: раз в сутки (`while true; do sh /backup.sh; sleep 86400; done`)
-- Хранение: 7 дней (`KEEP_DAYS`), старые архивы удаляются автоматически
+- Расписание: раз в неделю (`while true; do sh /backup.sh; sleep 604800; done`), плюс один бэкап при каждом (пере)запуске контейнера
+- Хранение: 28 дней (`KEEP_DAYS`), то есть ~4 последних недельных архива, старые архивы удаляются автоматически
 - Архивы `frigate-YYYYMMDD.sql.gz` пишутся в `K:\frigate\backups\postgres`
 
 Запуск: `docker compose up -d postgres-backup`
