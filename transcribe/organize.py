@@ -7,6 +7,15 @@ import logging
 from pathlib import Path
 from datetime import datetime
 import sys
+import argparse
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    '--delete-identical',
+    action='store_true',
+    help="delete the source file when the target already exists with identical content",
+)
+args = parser.parse_args()
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
@@ -29,7 +38,7 @@ logger.info("Marker file '.organize' found. Starting organization...")
 date_pattern = re.compile(r'_(\d{4})([-._])(\d{2})\2(\d{2})(?:_\d{2}\2\d{2}\2\d{2})?')
 
 
-for file in Path('.').rglob('*'):
+for file in list(Path('.').rglob('*')):
     if not file.is_file():
         continue
 
@@ -55,8 +64,18 @@ for file in Path('.').rglob('*'):
         if file.parent == folder:
             logger.debug(f"Already organized {file.name}")
             continue
+        target = folder / file.name
+        if target.exists():
+            same = target.stat().st_size == file.stat().st_size and target.read_bytes() == file.read_bytes()
+            if same and args.delete_identical:
+                file.unlink()
+                logger.info(f"Deleted {file} (identical duplicate of {target})")
+                continue
+            kind = "identical" if same else "DIFFERENT"
+            logger.warning(f"Skipped {file} (target {target} already exists, content {kind})")
+            continue
         folder.mkdir(exist_ok=True)
-        file.rename(folder / file.name)
+        file.rename(target)
         logger.info(f"Moved {file.name} to {folder}/")
     else:
         logger.debug(f"No date found in {file.name}")
