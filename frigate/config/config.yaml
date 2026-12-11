@@ -238,7 +238,7 @@ semantic_search:
   enabled: true
   model_size: large
   model: "jinav2"
-  reindex: true
+  reindex: false
 face_recognition:
   enabled: true
   model_size: large
