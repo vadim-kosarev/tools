@@ -142,7 +142,7 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_USER: rgzz
       PGPASSWORD: rgzz
-      KEEP_DAYS: 28
+      KEEP_LAST: 3
       TZ: Europe/Moscow
     entrypoint: [ "sh", "-c" ]
     command: [ "sh /schedule.sh" ]

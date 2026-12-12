@@ -9,7 +9,7 @@ while true; do
   if [ "$(date +%u)" -eq "$BACKUP_WEEKDAY" ] \
      && [ "$(date +%H | sed 's/^0//')" -ge "$BACKUP_HOUR" ] \
      && [ ! -s "$today_archive" ]; then
-    sh /backup.sh || echo "$(date -Iseconds) backup FAILED"
+    bash /backup.sh || echo "$(date -Iseconds) backup FAILED"
   fi
   sleep 600
 done
