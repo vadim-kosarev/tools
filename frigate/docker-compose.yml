@@ -14,6 +14,7 @@ services:
     privileged: true
     environment:
       NVIDIA_VISIBLE_DEVICES: all
+      TZ: Europe/Moscow
     shm_size: "512mb"
     deploy:
       resources:
@@ -54,6 +55,8 @@ services:
     image: eclipse-mosquitto
     container_name: mqtt
     restart: unless-stopped
+    environment:
+      TZ: Europe/Moscow
     ports:
       - "1883:1883"
     volumes:
@@ -158,6 +161,7 @@ services:
     depends_on:
       - postgres
     environment:
+      TZ: Europe/Moscow
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: frigate
