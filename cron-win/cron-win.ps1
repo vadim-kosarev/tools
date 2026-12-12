@@ -224,10 +224,10 @@ function Get-ScriptNameFromCommand {
     }
 
     if ($null -ne $rest) {
-        if ($rest -match '"([^"]+\.(py|ps1|js|rb|sh|bat|cmd|pl))"') {
+        if ($rest -match '"([^"]+\.(py|ps1|js|rb|sh|bat|cmd|pl|vbs))"') {
             return [System.IO.Path]::GetFileName($Matches[1])
         }
-        if ($rest -match '(\S+\.(py|ps1|js|rb|sh|bat|cmd|pl))\b') {
+        if ($rest -match '(\S+\.(py|ps1|js|rb|sh|bat|cmd|pl|vbs))\b') {
             return [System.IO.Path]::GetFileName($Matches[1])
         }
         return $exeName
