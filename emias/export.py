@@ -1,0 +1,388 @@
+"""Выгрузка из приложения ЕМИАС.ИНФО в PDF: протоколы приёмов и результаты анализов (adb + экран телефона).
+
+Запуск и настройки - в README.md.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+sys.stdout.reconfigure(encoding='utf-8')
+ADB = shutil.which('adb') or os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
+APP = 'com.programmisty.emiasapp'
+SCREEN = '1256x2760'
+SAVE_AS = (719, 2360)  # кнопка «Сохранить как»: лист «Поделиться» не читается uiautomator'ом
+DEST = '/sdcard/vkshare/EMIAS'
+DL = '/sdcard/Download'
+DATA_DIR = os.environ.get('EMIAS_DATA_DIR', r'H:\vkshare\EMIAS')  # where Resilio Sync delivers the files
+# раздел: заголовок в приложении, файл-список, подпапка для PDF
+SECTIONS = {
+    'visits': ('Приёмы', 'visits.json', 'Приёмы'),
+    'analyses': ('Анализы', 'results.json', 'Анализы'),
+}
+SKIP = {'Вернуться назад', 'Приёмы', 'Анализы', 'Название', 'Врач, медорганизация', 'Онлайн'}
+DOCTOR = re.compile(r'[А-ЯЁ][а-яё-]+ [А-ЯЁ]\.(?: ?[А-ЯЁ]\.)?$')
+MONTHS = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря'
+NUM = {m: i + 1 for i, m in enumerate(MONTHS.split('|'))}
+DATE = re.compile(rf'^(?:(?:Вчера|Сегодня), )?(\d{{1,2}}) ({MONTHS})(?: (\d{{4}}))?(?:[ ,]+(\d{{1,2}}:\d{{2}}))?$')
+HEADER = re.compile(r'^[а-я]+ (20\d\d)$')
+year = time.localtime().tm_year
+
+
+def sh(command):
+    r = subprocess.run([ADB, 'shell', command], capture_output=True, timeout=60)
+    if r.returncode and b'device' in r.stderr:
+        sys.exit('СТОП: телефон отключился')
+    return r.stdout.decode('utf-8', 'replace')
+
+
+def q(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def nodes():
+    """Тексты на экране: [(текст, (x1, y1, x2, y2))]."""
+    for _ in range(4):
+        sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml')
+        xml = sh('cat /sdcard/ui_tmp.xml 2>/dev/null')
+        if xml.startswith('<?xml'):
+            out = []
+            for n in ET.fromstring(xml.encode('utf-8')).iter('node'):
+                t = (n.get('text') or n.get('content-desc') or '').replace('\n', ' ').strip()
+                if t:
+                    out.append((t, tuple(map(int, re.findall(r'\d+', n.get('bounds'))))))
+            return out
+        time.sleep(2)
+    sys.exit('СТОП: не удаётся прочитать экран')
+
+
+def tap(b):
+    sh(f'input tap {(b[0] + b[2]) // 2} {(b[1] + b[3]) // 2}')
+
+
+def back():
+    sh('input keyevent 4')
+    time.sleep(2)
+
+
+def wait(pred, tries=8):
+    ns = []
+    for _ in range(tries):
+        ns = nodes()
+        r = pred(ns)
+        if r:
+            return r, ns
+        time.sleep(1.5)
+    return None, ns
+
+
+def find(label):
+    return lambda ns: next((b for t, b in ns if t == label), None)
+
+
+def current_window():
+    return sh('dumpsys window | grep mCurrentFocus')
+
+
+def focus(name):
+    for _ in range(10):
+        if name in current_window():
+            return
+        time.sleep(1)
+    sys.exit(f'СТОП: не открылось окно {name}')
+
+
+def on_list(ns):
+    return any(t == TITLE and b[1] < 300 for t, b in ns)
+
+
+def open_list():
+    """Открыть приложение и дойти до Медкарта -> нужный раздел."""
+    for _ in range(3):  # закрыть брошенный лист «Поделиться» или диалог сохранения
+        if any(w in current_window() for w in ('HwChooserActivity', 'PickPathActivity')):
+            back()
+    sh(f'monkey -p {APP} -c android.intent.category.LAUNCHER 1')
+    time.sleep(5)
+    for _ in range(10):
+        ns = nodes()
+        if on_list(ns):
+            return
+        entry = next((b for t, b in ns if t == TITLE and b[1] > 320), None)
+        if entry:
+            tap(entry)
+        elif find('Вернуться назад')(ns):
+            sh('input keyevent 4')
+        elif find('Медкарта')(ns):
+            tap(find('Медкарта')(ns))
+        else:
+            sh('input keyevent 4')
+        time.sleep(3)
+    sys.exit(f'СТОП: не нашёл раздел. Откройте Медкарта -> {TITLE} вручную и запустите снова')
+
+
+def items(ns):
+    """Карточки списка на экране. Анализы: название, дата. Приёмы: врач (должность), организация и ФИО, дата."""
+    global year
+    res, seen, above = [], {}, []
+    for t, b in ns:
+        h = HEADER.match(t)
+        if h:
+            year, above = int(h.group(1)), []
+            continue
+        if t in SKIP or b[1] >= 2433:
+            continue
+        m = DATE.match(t)
+        if not m:
+            above.append(t)
+            continue
+        card, above = above, []
+        if not card or b[3] - b[1] <= 30 or b[3] >= 2425:
+            continue
+        if TITLE == 'Анализы':
+            title, who = card[-1], ''
+        elif len(card) > 1:
+            title, who = card[-2], card[-1]
+        elif not DOCTOR.search(card[-1]) and not card[-1].startswith('ГБУЗ'):
+            title, who = card[-1], ''
+        else:
+            continue  # название уехало за верх экрана: карточка уже обработана выше
+        d, mon, y, hm = m.groups()
+        iso = f'{int(y) if y else year}-{NUM[mon]:02d}-{int(d):02d}'
+        key = f'{iso}|{hm or ""}|{title}' + (f'|{who}' if who else '')
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            key += f'|{seen[key]}'
+        res.append({'key': key, 'title': title, 'who': who, 'date': iso, 'time': hm or '', 'bounds': b})
+    return res
+
+
+def pdfs():
+    return set(line for line in sh(f'ls -1 {DL}').splitlines() if line.lower().endswith('.pdf'))
+
+
+def exists(path):
+    return bool(sh(f'ls {q(path)} 2>/dev/null').strip())
+
+
+def to_list():
+    for _ in range(3):
+        if on_list(nodes()):
+            return
+        back()
+
+
+def export(it):
+    """Открыть результат, сохранить PDF через «Поделиться» и перенести в DEST."""
+    tap(it['bounds'])
+    for _ in range(2):
+        wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Посмотреть документ')(ns) or find('Поделиться')(ns))
+        ns = nodes()
+        view = find('Посмотреть документ')(ns)
+        if view:  # онлайн-приём: перед документом карточка приёма
+            tap(view)
+            time.sleep(3)
+            wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Поделиться')(ns))
+            ns = nodes()
+        retry = find('Попробовать ещё раз')(ns)
+        if not retry:
+            break
+        tap(retry)
+        time.sleep(5)
+    def loaded(ns):
+        if TITLE == 'Анализы':
+            ok = any(t.startswith('Дата') or 'Результат' in t for t, _ in ns)
+        else:
+            ok = any(b[1] >= 320 for t, b in ns)
+        return find('Поделиться')(ns) if ok else None
+
+    share, ns = wait(loaded, 12)
+    if not share:
+        texts = [t for t, _ in ns]
+        to_list()
+        return {'error': 'документ не загрузился', 'text': texts}
+    rec = {'text': [t for t, b in ns if b[1] >= 320]}
+    time.sleep(1)
+    before = pdfs()
+    for _ in range(4):  # кнопку может закрыть всплывшее уведомление
+        if APP not in current_window():
+            sys.exit('СТОП: на экране другое приложение')
+        tap(share)
+        time.sleep(3)
+        if 'HwChooserActivity' in current_window():
+            break
+        time.sleep(5)
+    focus('HwChooserActivity')
+    time.sleep(1.5)
+    sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+    focus('PickPathActivity')
+    done, ns = wait(find('Done'), 6)
+    if not done or not any('"Download"' in t for t, _ in ns):
+        sys.exit('СТОП: неожиданный диалог сохранения')
+    tap(done)
+    new = set()
+    for _ in range(10):
+        time.sleep(1)
+        new = {f for f in pdfs() - before if re.match(r'\d{4}-\d\d-\d\d ', f)}
+        if new:
+            break
+    if len(new) != 1:
+        sys.exit(f'СТОП: ждал один новый PDF, получил {new or "ни одного"}')
+    src = new.pop()
+    doctor = DOCTOR.search(it['who'])
+    title = it['title'] + (f' - {doctor.group()}' if doctor else '')
+    title = re.sub(r'[\\/:*?"<>|]', '_', title)[:80].strip(' .')
+    base = f"{it['date']} {it['time'].replace(':', '')} {title}".replace('  ', ' ')
+    name, i = base + '.pdf', 2
+    while exists(f'{DEST}/{name}'):
+        name, i = f'{base} ({i}).pdf', i + 1
+    sh(f'mv {q(DL + "/" + src)} {q(DEST + "/" + name)}')
+    if not exists(f'{DEST}/{name}'):
+        sys.exit(f'СТОП: не удалось перенести {src}')
+    rec['file'] = name
+    to_list()
+    return rec
+
+
+def use(name):
+    global TITLE, STORE, DEST
+    TITLE, store, sub = SECTIONS[name]
+    STORE = os.path.join(DATA_DIR, store)
+    DEST = '/sdcard/vkshare/EMIAS' + (f'/{sub}' if sub else '')
+
+
+def run(limit):
+    global year
+    year = time.localtime().tm_year
+    print(f'=== {TITLE}')
+    sh(f'mkdir -p {q(DEST)}')
+    done = {}
+    if os.path.exists(STORE):
+        with open(STORE, encoding='utf-8') as f:
+            done = {k: v for k, v in json.load(f).items() if 'file' in v}  # ошибки пробуем заново
+    open_list()
+    ns = nodes()
+    for _ in range(60):  # в начало списка
+        sh('input swipe 628 800 628 2200 200')
+        time.sleep(1.5)
+        new = nodes()
+        if new == ns:
+            break
+        ns = new
+    count, still, last = 0, 0, None
+    while count < limit:
+        ns = nodes()
+        if not on_list(ns):
+            sys.exit('СТОП: приложение ушло со списка')
+        todo = [i for i in items(ns) if i['key'] not in done]
+        if todo:
+            it = todo[0]
+            info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
+            done[it['key']] = {**info, **export(it)}
+            with open(STORE, 'w', encoding='utf-8') as f:
+                json.dump(done, f, ensure_ascii=False, indent=1)
+            rec = done[it['key']]
+            count += 1
+            print(count, it['date'], it['time'], it['title'], '->', rec.get('file') or rec['error'], flush=True)
+            continue
+        still = still + 1 if ns == last else 0
+        last = ns
+        if still >= 3:
+            print('Конец списка.')
+            break
+        sh('input swipe 628 2000 628 900 1200')
+        time.sleep(2.5)
+    failed = [v for v in done.values() if 'error' in v]
+    print(f'Новых: {count}, всего в {os.path.basename(STORE)}: {len(done)}, с ошибкой: {len(failed)}')
+
+
+def parse_pdfs():
+    """Дописать в json данные из PDF: показатели анализов (экран их обрезает) и текст протоколов."""
+    try:
+        import pdfplumber
+    except ImportError:
+        print('pdfplumber не установлен, PDF не разобраны')
+        return
+    if not os.path.exists(STORE):
+        return
+    with open(STORE, encoding='utf-8') as f:
+        done = json.load(f)
+    visits = TITLE == 'Приёмы'
+    mark = 'from_pdf' if visits else 'tests'
+    folder = os.path.join(DATA_DIR, DEST.partition('/EMIAS')[2].lstrip('/'))
+    fields = ('test', 'result', 'norm', 'deviation', 'criticality', 'unit')
+    waiting = 0
+    for v in done.values():
+        if 'file' not in v or mark in v:
+            continue
+        path = os.path.join(folder, v['file'])
+        if not os.path.exists(path):  # ещё не приехал синхронизацией
+            waiting += 1
+            continue
+        with pdfplumber.open(path) as pdf:
+            if visits:
+                v['text'] = [line for page in pdf.pages for line in (page.extract_text() or '').splitlines()]
+                v['from_pdf'] = True
+                continue
+            rows = []
+            for page in pdf.pages:
+                for table in page.extract_tables():
+                    for row in table:
+                        cells = [' '.join((c or '').split()) for c in row]
+                        if len(cells) == len(fields) and cells[0] != 'Тест':
+                            rows.append(dict(zip(fields, cells)))
+        if rows:
+            v['tests'] = rows
+    with open(STORE, 'w', encoding='utf-8') as f:
+        json.dump(done, f, ensure_ascii=False, indent=1)
+    print(f"{os.path.basename(STORE)}: разобрано PDF {sum(mark in v for v in done.values())} из {len(done)}, "
+          f"ждут синхронизации: {waiting}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Выгрузка из ЕМИАС.ИНФО в PDF через adb.')
+    parser.add_argument('section', nargs='?', choices=['all', *SECTIONS], help='что выгружать')
+    parser.add_argument('limit', nargs='?', type=int, default=10 ** 6, help='не больше стольких новых на раздел')
+    args = parser.parse_args()
+    if not args.section:
+        parser.print_help()
+        sys.exit(0)
+    return args
+
+
+def main():
+    args = parse_args()
+    names = list(SECTIONS) if args.section == 'all' else [args.section]
+    limit = args.limit
+    os.makedirs(DATA_DIR, exist_ok=True)
+    devices = subprocess.run([ADB, 'devices'], capture_output=True, text=True).stdout.split('\n')[1:]
+    if sum(line.endswith('\tdevice') for line in devices) != 1:
+        sys.exit('СТОП: нужен ровно один телефон с разрешённой отладкой по USB (adb devices)')
+    if 'isKeyguardShowing=true' in sh('dumpsys window | grep isKeyguardShowing'):
+        sys.exit('СТОП: разблокируйте телефон')
+    if SCREEN not in sh('wm size'):
+        sys.exit(f'СТОП: скрипт настроен на экран {SCREEN}, проверьте координаты')
+    stay_on = sh('settings get global stay_on_while_plugged_in').strip()
+    heads_up = sh('settings get global heads_up_notifications_enabled').strip()
+    sh('svc power stayon usb')
+    sh('settings put global heads_up_notifications_enabled 0')  # баннеры перекрывают кнопки
+    try:
+        for name in names:
+            use(name)
+            run(limit)
+    finally:
+        sh(f'settings put global stay_on_while_plugged_in {stay_on if stay_on.isdigit() else 0}')
+        sh(f'settings put global heads_up_notifications_enabled {heads_up}' if heads_up.isdigit()
+           else 'settings delete global heads_up_notifications_enabled')
+        sh('rm -f /sdcard/ui_tmp.xml')
+        for name in names:
+            use(name)
+            parse_pdfs()
+
+
+if __name__ == '__main__':
+    main()
