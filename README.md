@@ -87,6 +87,18 @@ mindmap
 | `py/` | Отдельные скрипты: конвертация FB2 в текст с саммари (`ai_read_book.py`), простановка тегов в Google Photos, поиск дубликатов файлов, удаление водяных знаков, PDF -> PNG, превью-картинки |
 | `raif.xml-to-1c/` | XSLT-трансформация выписки Райффайзенбанка (XML) в формат 1С (`1CClientBankExchange`) |
 
+## Бэкапы (сводка)
+
+| Что | Кто делает | Куда | Когда | Хранение |
+| --- | --- | --- | --- | --- |
+| Postgres Frigate (все БД инстанса: `frigate`, `rgzz`, `kshlt`) | контейнер `postgres-backup` (`frigate/postgres-backup/`), `pg_dumpall` | `K:\frigate\backups\postgres\frigate-YYYYMMDD.sql.gz` | по субботам после 03:00 (МСК); при старте контейнера не запускается | 3 последних дампа |
+| Postgres Immich | встроенный `backupDatabase` Immich (`pg_dump`) | `K:\immich\upload\photos\backups` | ежедневно 02:00 по времени контейнера Immich (UTC, то есть 05:00 МСК), расписание в Admin UI | 2 последних дампа |
+| Копия дампа Immich на другой хост | `immich/backup-db.ps1` через cron-win | `\\luigi\data\backups\immich` | по воскресеньям в 04:00 (МСК) | без ротации, копится |
+
+Не бэкапятся: `frigate.db` (SQLite), записи камер Frigate (`K:\frigate`, только ротация), медиафайлы Immich
+(`K:\immich\upload\photos`). Дампы Postgres Frigate лежат на том же диске `K:`, что и данные, во внешнее хранилище не выносятся.
+Подробности: [`frigate/README.md`](frigate/README.md#backup), [`immich/README.md`](immich/README.md#backup).
+
 ## Документация и отчёты
 
 - `.ai/` — отчёты агента о крупных изменениях (`YYYYMMDD.NNN_название.md`), см. правила в `CLAUDE.md`

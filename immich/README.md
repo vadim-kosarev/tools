@@ -48,7 +48,7 @@ cd C:\dev\github.com\vadim-kosarev\tools\immich\docker
 Бэкап БД настроен и работает из коробки:
 - Встроенный механизм Immich (`backupDatabase`) делает `pg_dump` по cron-расписанию
 - Расписание настраивается в Admin UI: Administration -> Settings -> Backup Database -> `cronExpression`
-- По умолчанию: раз в сутки в 02:00
+- По умолчанию: раз в сутки в 02:00 (время контейнера Immich без `TZ`, то есть UTC = 05:00 МСК)
 - Дампы пишутся в контейнере в `/opt/backup`, на хосте маппится в `${UPLOAD_LOCATION}/photos/backups` (`K:\immich\upload\photos\backups`)
 - Хранится последних 2 дампа (Admin UI -> Backup -> Keep last amount); размер дампа после удаления `face_finder` около 1.4 ГБ
 - ML-контейнер: `MACHINE_LEARNING_MODEL_REVISION=v2` (обход OCR-бага #32512 в v3.3.x), см. `.ai/20261018.004_...md`
@@ -59,8 +59,8 @@ cd C:\dev\github.com\vadim-kosarev\tools\immich\docker
 
 ### Копирование дампов на внешний диск
 
-Скрипт `backup-db.ps1` копирует последний дамп из `K:\immich\upload\photos\backups` в `X:\Data\backups\immich`.
-- Расписание: еженедельно, воскресенье в 04:00 (через cron-win, см. `crontab.txt`)
+Скрипт `backup-db.ps1` копирует последний дамп из `K:\immich\upload\photos\backups` в `BACKUP_DESTINATION` из `docker/.env` (сейчас `\\luigi\data\backups\immich`).
+- Расписание: еженедельно, воскресенье в 04:00 (через cron-win, см. `crontab.txt`); старые копии не удаляются
 - Пропускает копирование если файл уже скопирован (сравнение по размеру)
 
 ## Face Finder

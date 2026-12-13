@@ -43,7 +43,7 @@ Frigate создаёт `backup.db` при обновлениях, но это н
 - motion: 14 дней (per-camera) / 30 дней (global)
 - alerts/detections: 180 дней (per-camera) / 30 дней (global)
 
-Внешний бэкап медиа не настроен.
+Внешний бэкап медиа не настроен. Общая сводка по всем бэкапам - в [корневом README](../README.md#бэкапы-сводка).
 
 ## Video Search
 
