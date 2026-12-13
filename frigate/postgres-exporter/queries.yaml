@@ -27,6 +27,23 @@ frigate_events_total:
         usage: "COUNTER"
         description: "Total number of new Frigate events with this label since data collection began (use rate()/increase() for events/min)"
 
+frigate_processed_total:
+  query: |
+    SELECT
+      CASE de.label WHEN 'car' THEN 'anpr' WHEN 'person' THEN 'faces' ELSE de.label END AS pipeline,
+      count(*) AS count
+    FROM data_anpr da
+    JOIN data_events de ON de.id = da.event_id
+    WHERE da.status = 'PROCESSED'
+    GROUP BY pipeline
+  metrics:
+    - pipeline:
+        usage: "LABEL"
+        description: "Processing pipeline: anpr (label=car) or faces (label=person)"
+    - count:
+        usage: "COUNTER"
+        description: "Total number of events successfully processed by process_frigate_events for this pipeline (use rate()/increase() for events/min). PROCESSED is terminal -- never reverts, safe as a counter."
+
 frigate_anpr_backlog:
   query: |
     SELECT status, count(*) AS count
