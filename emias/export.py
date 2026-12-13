@@ -112,9 +112,13 @@ def q(s):
 
 def nodes():
     """Тексты на экране: [(текст, (x1, y1, x2, y2))]."""
-    for _ in range(6):
-        xml = sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml >/dev/null 2>&1; '
+    deadline = time.time() + 60  # пока крутится загрузка, uiautomator не может снять экран
+    reason = ''
+    while time.time() < deadline:
+        xml = sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml 2>&1; '
                  'cat /sdcard/ui_tmp.xml 2>/dev/null')
+        reason, start, xml = xml.partition('<?xml')  # до XML - сообщение самого uiautomator
+        xml = start + xml
         if xml.startswith('<?xml'):
             out = []
             for n in ET.fromstring(xml.encode('utf-8')).iter('node'):
@@ -122,8 +126,8 @@ def nodes():
                 if t:
                     out.append((t, tuple(map(int, re.findall(r'\d+', n.get('bounds'))))))
             return out
-        time.sleep(0.5)
-    sys.exit('СТОП: не удаётся прочитать экран')
+        time.sleep(1.5)
+    sys.exit(f'СТОП: не удаётся прочитать экран: {reason.strip()[:200]}')
 
 
 def tap(b):
@@ -398,7 +402,6 @@ def export(it):
     if not exists(f'{DEST}/{name}'):
         sys.exit(f'СТОП: не удалось перенести {src}')
     rec['file'] = name
-    to_list()
     return rec
 
 
@@ -429,31 +432,44 @@ def run(limit):
         ns = new
     count, still, last, skipping = 0, 0, None, False
     to_list.screen = None
+    failures = 0
     while count < limit:
-        ns, to_list.screen = to_list.screen or nodes(), None
-        if not on_list(ns):
-            sys.exit('СТОП: приложение ушло со списка')
-        todo = [i for i in items(ns) if i['key'] not in done]
-        if todo:
-            it = todo[0]
-            info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
-            done[it['key']] = {**info, **export(it)}
-            with open(STORE, 'w', encoding='utf-8') as f:
-                json.dump(done, f, ensure_ascii=False, indent=1)
-            rec = done[it['key']]
-            count += 1
-            print(count, it['date'], it['time'], it['title'], '->', rec.get('file') or rec['error'], flush=True)
-            continue
-        if not skipping:
-            print('листаю список, ищу ещё не выгруженные (это может занять несколько минут)', flush=True)
-            skipping = True
-        still = still + 1 if ns == last else 0
-        last = ns
-        if still >= 4:
-            print('Конец списка.')
-            break
-        sh('input swipe 628 2000 628 900 1200')
-        time.sleep(0.3)
+        try:
+            ns, to_list.screen = to_list.screen or nodes(), None
+            if not on_list(ns):
+                sys.exit('СТОП: приложение ушло со списка')
+            todo = [i for i in items(ns) if i['key'] not in done]
+            if todo:
+                it = todo[0]
+                info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
+                done[it['key']] = {**info, **export(it)}
+                with open(STORE, 'w', encoding='utf-8') as f:
+                    json.dump(done, f, ensure_ascii=False, indent=1)
+                rec = done[it['key']]
+                count += 1
+                print(count, it['date'], it['time'], it['title'], '->', rec.get('file') or rec['error'], flush=True)
+                if 'file' in rec:  # после ошибки export сам вернулся к списку
+                    to_list()
+                continue
+            if not skipping:
+                print('листаю список, ищу ещё не выгруженные (это может занять несколько минут)', flush=True)
+                skipping = True
+            still = still + 1 if ns == last else 0
+            last = ns
+            if still >= 4:
+                print('Конец списка.')
+                break
+            sh('input swipe 628 2000 628 900 1200')
+            time.sleep(0.3)
+        except SystemExit as stop:  # разовый сбой экрана: вернуться к списку и продолжить
+            failures += 1
+            if failures > 5:
+                raise
+            print(f'{stop.code}; пробую ещё раз ({failures} из 5)', flush=True)
+            to_list.screen = None
+            time.sleep(3)
+            back()
+            open_list()
     failed = [v for v in done.values() if 'error' in v]
     print(f'Новых: {count}, всего в {os.path.basename(STORE)}: {len(done)}, с ошибкой: {len(failed)}')
 
