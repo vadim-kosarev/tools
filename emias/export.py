@@ -16,6 +16,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 ADB = shutil.which('adb') or os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
 ON_DEVICE = os.path.isdir('/data/data/com.termux')  # запуск в Termux на самом телефоне
 APP = 'com.programmisty.emiasapp'
+RISH_OUTPUT = '/sdcard/.emias_rish.out'
 SCREEN = '1256x2760'
 SAVE_AS = (719, 2360)  # кнопка «Сохранить как»: лист «Поделиться» не читается uiautomator'ом
 DEST = '/sdcard/vkshare/EMIAS'
@@ -46,8 +47,16 @@ def shell_argv(command):
 
 def run_shell(command):
     env = {**os.environ, 'RISH_APPLICATION_ID': 'com.termux'} if ON_DEVICE else None
+    # rish обрывает длинный вывод на случайной длине, поэтому на телефоне он идёт через файл;
+    # cat нужен: системные службы (wm, settings) сами писать в файл на /sdcard не могут
+    argv = shell_argv(f'{{ {command}\n}} | cat > {RISH_OUTPUT}' if ON_DEVICE else command)
     try:
-        return subprocess.run(shell_argv(command), capture_output=True, timeout=60, env=env)
+        r = subprocess.run(argv, capture_output=True, timeout=60, env=env)
+        if ON_DEVICE and os.path.exists(RISH_OUTPUT):
+            with open(RISH_OUTPUT, 'rb') as f:
+                r.stdout = f.read()
+            os.remove(RISH_OUTPUT)
+        return r
     except FileNotFoundError:
         sys.exit('СТОП: не найден rish, см. README.md, раздел про Termux' if ON_DEVICE else 'СТОП: не найден adb')
 
