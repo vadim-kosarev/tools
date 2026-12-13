@@ -154,6 +154,32 @@ services:
       - docker-network
 
   # ----------------------------------------------------------------------------------------------------------------------------------------
+  # postgres_exporter — метрики для Prometheus на luigi (job "frigate_postgres",
+  # luigi/prometheus/prometheus.yml в репозитории vps, scrape_interval 60s —
+  # запросы в queries.yaml не рассчитаны на дефолтные 15с). Кастомные запросы —
+  # ./postgres-exporter/queries.yaml: скорость поступления новых событий по
+  # label (data_events, generated-колонки label/event_type) и бэклог
+  # пост-обработки process_frigate_events (data_anpr.status). Подключается
+  # к postgres напрямую по docker-network, не через хостовый 5433.
+  # Актуальные теги: https://quay.io/repository/prometheuscommunity/postgres-exporter
+  # ----------------------------------------------------------------------------------------------------------------------------------------
+  postgres_exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:latest
+    container_name: postgres_exporter
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    environment:
+      DATA_SOURCE_NAME: "postgresql://frigate:frigate@postgres:5432/frigate?sslmode=disable"
+      PG_EXPORTER_EXTEND_QUERY_PATH: /queries.yaml
+    volumes:
+      - ./postgres-exporter/queries.yaml:/queries.yaml:ro
+    ports:
+      - "9187:9187"
+    networks:
+      - docker-network
+
+  # ----------------------------------------------------------------------------------------------------------------------------------------
   video-search:
     build: ./video-search
     container_name: video-search

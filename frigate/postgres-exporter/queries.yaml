@@ -1,0 +1,41 @@
+---
+# Кастомные запросы для prometheuscommunity/postgres-exporter — метрики
+# пайплайна Frigate -> Postgres -> process_frigate_events (см. rgzz/README.md).
+#
+# event_type='new' — фильтр ОБЯЗАТЕЛЕН: Frigate шлёт на каждое отслеживаемое
+# событие несколько MQTT-сообщений (new -> много update -> end), и
+# data_events хранит их все отдельными строками. Без фильтра это была бы
+# метрика "сообщений в секунду", а не "новых событий в секунду" — на
+# реальных данных update'ов было ~10x больше, чем new/end.
+#
+# label/event_type — generated STORED columns на data_events (добавлены
+# 2026-12-13 вместе с индексом (event_type, label) специально под этот
+# запрос — наивный GROUP BY по jsonb_path_query_first на 4.19М строк шёл
+# 14-15с, с индексом после фильтра по event_type — ~3с).
+
+frigate_events_total:
+  query: |
+    SELECT label, count(*) AS count
+    FROM data_events
+    WHERE event_type = 'new'
+    GROUP BY label
+  metrics:
+    - label:
+        usage: "LABEL"
+        description: "Frigate object label (car, person, dog, ...)"
+    - count:
+        usage: "COUNTER"
+        description: "Total number of new Frigate events with this label since data collection began (use rate()/increase() for events/min)"
+
+frigate_anpr_backlog:
+  query: |
+    SELECT status, count(*) AS count
+    FROM data_anpr
+    GROUP BY status
+  metrics:
+    - status:
+        usage: "LABEL"
+        description: "data_anpr.status (PENDING/RUNNING/PROCESSED/ERROR/ERROR2)"
+    - count:
+        usage: "GAUGE"
+        description: "Current number of events in this processing status — post-processing backlog for process_frigate_events"
