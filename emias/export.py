@@ -41,32 +41,44 @@ WHO_LINE = re.compile(r'^(ГБУЗ|ГАУЗ|ФГБ|Государственно�
 year = time.localtime().tm_year
 
 
-def shell_argv(command):
-    """adb shell с компьютера, rish (Shizuku) на самом телефоне: права и команды одинаковые."""
-    return ['rish', '-c', command] if ON_DEVICE else [ADB, 'shell', command]
+class RishSession:
+    """Один rish на весь запуск: новый процесс на каждую команду стоит лишние треть секунды.
+
+    Вывод идёт через файл: rish обрывает длинный stdout на случайной длине. cat нужен, потому что
+    системные службы (wm, settings) сами писать в файл на /sdcard не могут.
+    """
+
+    def __init__(self):
+        self.process = None
+        self.count = 0
+
+    def run(self, command, timeout=60):
+        if self.process is None:  # своя группа: Ctrl+C не должен убить сессию до восстановления настроек
+            self.process = subprocess.Popen(['rish'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, start_new_session=True,
+                                            env={**os.environ, 'RISH_APPLICATION_ID': 'com.termux'})
+        self.count += 1
+        token = f'{os.getpid()}-{self.count}'
+        self.process.stdin.write(f'{{ {command}\n}} 2>/dev/null | cat > {RISH_OUTPUT}; '
+                                 f'echo {token} > {RISH_OUTPUT}.done\n'.encode())
+        self.process.stdin.flush()
+        deadline = time.time() + timeout
+        while time.time() < deadline and self.process.poll() is None:
+            if os.path.exists(f'{RISH_OUTPUT}.done'):
+                with open(f'{RISH_OUTPUT}.done', 'rb') as f:
+                    if f.read().strip() == token.encode():
+                        with open(RISH_OUTPUT, 'rb') as out:
+                            return out.read()
+            time.sleep(0.02)
+        sys.exit('СТОП: Shizuku не отвечает. Запустите службу в приложении Shizuku и дайте доступ Termux')
 
 
-def run_shell(command):
-    env = {**os.environ, 'RISH_APPLICATION_ID': 'com.termux'} if ON_DEVICE else None
-    # rish обрывает длинный вывод на случайной длине, поэтому на телефоне он идёт через файл;
-    # cat нужен: системные службы (wm, settings) сами писать в файл на /sdcard не могут
-    argv = shell_argv(f'{{ {command}\n}} | cat > {RISH_OUTPUT}' if ON_DEVICE else command)
-    try:
-        r = subprocess.run(argv, capture_output=True, timeout=60, env=env)
-        if ON_DEVICE and os.path.exists(RISH_OUTPUT):
-            with open(RISH_OUTPUT, 'rb') as f:
-                r.stdout = f.read()
-            os.remove(RISH_OUTPUT)
-        return r
-    except FileNotFoundError:
-        sys.exit('СТОП: не найден rish, см. README.md, раздел про Termux' if ON_DEVICE else 'СТОП: не найден adb')
+rish = RishSession()
 
 
 def wait_for_phone():
     """USB-связь иногда пропадает на несколько секунд: ждать переподключения, а не останавливаться."""
     if ON_DEVICE:
-        if run_shell('id -u').returncode:
-            sys.exit('СТОП: Shizuku не отвечает. Запустите службу в приложении Shizuku и дайте доступ Termux')
         return
     try:
         subprocess.run([ADB, 'wait-for-device'], timeout=60)
@@ -75,9 +87,18 @@ def wait_for_phone():
 
 
 def sh(command):
+    """adb shell с компьютера, rish (Shizuku) на самом телефоне: права и команды одинаковые."""
+    if ON_DEVICE:
+        try:
+            return rish.run(command).decode('utf-8', 'replace')
+        except FileNotFoundError:
+            sys.exit('СТОП: не найден rish, см. README.md, раздел про Termux')
     for _ in range(3):
-        r = run_shell(command)
-        if ON_DEVICE or not (r.returncode and b'device' in r.stderr):
+        try:
+            r = subprocess.run([ADB, 'shell', command], capture_output=True, timeout=60)
+        except FileNotFoundError:
+            sys.exit('СТОП: не найден adb')
+        if not (r.returncode and b'device' in r.stderr):
             return r.stdout.decode('utf-8', 'replace')
         print('связь с телефоном пропала, жду', flush=True)
         wait_for_phone()
@@ -91,9 +112,9 @@ def q(s):
 
 def nodes():
     """Тексты на экране: [(текст, (x1, y1, x2, y2))]."""
-    for _ in range(4):
-        sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml')
-        xml = sh('cat /sdcard/ui_tmp.xml 2>/dev/null')
+    for _ in range(6):
+        xml = sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml >/dev/null 2>&1; '
+                 'cat /sdcard/ui_tmp.xml 2>/dev/null')
         if xml.startswith('<?xml'):
             out = []
             for n in ET.fromstring(xml.encode('utf-8')).iter('node'):
@@ -101,7 +122,7 @@ def nodes():
                 if t:
                     out.append((t, tuple(map(int, re.findall(r'\d+', n.get('bounds'))))))
             return out
-        time.sleep(2)
+        time.sleep(0.5)
     sys.exit('СТОП: не удаётся прочитать экран')
 
 
@@ -111,17 +132,17 @@ def tap(b):
 
 def back():
     sh('input keyevent 4')
-    time.sleep(2)
+    time.sleep(0.7)
 
 
-def wait(pred, tries=8):
+def wait(pred, tries=10):
     ns = []
     for _ in range(tries):
         ns = nodes()
         r = pred(ns)
         if r:
             return r, ns
-        time.sleep(1.5)
+        time.sleep(0.3)
     return None, ns
 
 
@@ -133,11 +154,19 @@ def current_window():
     return sh('dumpsys window | grep mCurrentFocus')
 
 
-def focus(name):
-    for _ in range(10):
+def appears(name, seconds):
+    """Дождаться окна, не дольше seconds."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
         if name in current_window():
-            return
-        time.sleep(1)
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def focus(name):
+    if appears(name, 10):
+        return
     sys.exit(f'СТОП: не открылось окно {name}')
 
 
@@ -259,13 +288,18 @@ def exists(path):
 
 def to_list():
     for _ in range(4):
-        if on_list(nodes()):
+        ns = nodes()
+        if on_list(ns):
+            to_list.screen = ns  # чтобы не читать экран второй раз
             return
         if APP in current_window():
             back()
         else:  # после сохранения может остаться файловый менеджер
             launch()
             time.sleep(3)
+
+
+to_list.screen = None
 
 
 def open_share_sheet(share):
@@ -276,8 +310,7 @@ def open_share_sheet(share):
         if APP not in current_window():
             sys.exit('СТОП: на экране другое приложение')
         tap(share)
-        time.sleep(3)
-        if 'HwChooserActivity' in current_window():
+        if appears('HwChooserActivity', 3):
             return True
         ns = nodes()
         if any('Не удалось преобразовать' in t for t, _ in ns):
@@ -301,19 +334,17 @@ def export(it):
     """Открыть результат, сохранить PDF через «Поделиться» и перенести в DEST."""
     tap(it['bounds'])
     for _ in range(2):
-        wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Посмотреть документ')(ns) or find('Поделиться')(ns))
-        ns = nodes()
+        _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Посмотреть документ')(ns)
+                     or find('Поделиться')(ns))
         view = find('Посмотреть документ')(ns)
         if view:  # онлайн-приём: перед документом карточка приёма
             tap(view)
-            time.sleep(3)
-            wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Поделиться')(ns))
-            ns = nodes()
+            _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Поделиться')(ns))
         retry = find('Попробовать ещё раз')(ns)
         if not retry:
             break
         tap(retry)
-        time.sleep(5)
+        time.sleep(2)
     def loaded(ns):
         if TITLE == 'Анализы':
             ok = any(t.startswith('Дата') or 'Результат' in t for t, _ in ns)
@@ -327,27 +358,35 @@ def export(it):
         to_list()
         return {'error': 'документ не загрузился', 'text': texts}
     rec = {'text': [t for t, b in ns if b[1] >= 320]}
-    time.sleep(1)
     before = pdfs()
     if not open_share_sheet(share):
         to_list()
         return {**rec, 'error': 'приложение не смогло сделать PDF'}
-    time.sleep(1.5)
-    sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+    for _ in range(3):  # лист выезжает с анимацией, первое нажатие может не попасть
+        time.sleep(0.6)
+        sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+        if appears('PickPathActivity', 3) or 'HwChooserActivity' not in current_window():
+            break
     focus('PickPathActivity')
     done, ns = wait(find('Done'), 6)
     if not done or not any('"Download"' in t for t, _ in ns):
         sys.exit('СТОП: неожиданный диалог сохранения')
     tap(done)
     new = set()
-    for _ in range(10):
-        time.sleep(1)
+    for _ in range(40):
+        time.sleep(0.25)
         new = pdfs() - before  # имя задаёт приложение: «ГГГГ-ММ-ДД ...pdf» или meddoc.pdf
         if new:
             break
     if len(new) != 1:
         sys.exit(f'СТОП: ждал один новый PDF, получил {new or "ни одного"}')
     src = new.pop()
+    size = None
+    for _ in range(40):  # переносить только дописанный файл
+        previous, size = size, sh(f'stat -c %s {q(DL + "/" + src)}').strip()
+        if size == previous and size != '0':
+            break
+        time.sleep(0.3)
     doctor = DOCTOR.search(it['who'])
     title = it['title'] + (f' - {doctor.group()}' if doctor else '')
     title = re.sub(r'[\\/:*?"<>|]', '_', title)[:80].strip(' .')
@@ -382,15 +421,16 @@ def run(limit):
     open_list()
     ns = nodes()
     for _ in range(60):  # в начало списка
-        sh('input swipe 628 800 628 2200 200')
-        time.sleep(1.5)
+        sh('input swipe 628 800 628 2200 150')
+        time.sleep(0.2)
         new = nodes()
         if new == ns:
             break
         ns = new
     count, still, last, skipping = 0, 0, None, False
+    to_list.screen = None
     while count < limit:
-        ns = nodes()
+        ns, to_list.screen = to_list.screen or nodes(), None
         if not on_list(ns):
             sys.exit('СТОП: приложение ушло со списка')
         todo = [i for i in items(ns) if i['key'] not in done]
@@ -409,11 +449,11 @@ def run(limit):
             skipping = True
         still = still + 1 if ns == last else 0
         last = ns
-        if still >= 3:
+        if still >= 4:
             print('Конец списка.')
             break
         sh('input swipe 628 2000 628 900 1200')
-        time.sleep(2.5)
+        time.sleep(0.3)
     failed = [v for v in done.values() if 'error' in v]
     print(f'Новых: {count}, всего в {os.path.basename(STORE)}: {len(done)}, с ошибкой: {len(failed)}')
 
