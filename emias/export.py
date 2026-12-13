@@ -30,15 +30,30 @@ DOCTOR = re.compile(r'[А-ЯЁ][а-яё-]+ [А-ЯЁ]\.(?: ?[А-ЯЁ]\.)?$')
 MONTHS = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря'
 NUM = {m: i + 1 for i, m in enumerate(MONTHS.split('|'))}
 DATE = re.compile(rf'^(?:(?:Вчера|Сегодня), )?(\d{{1,2}}) ({MONTHS})(?: (\d{{4}}))?(?:[ ,]+(\d{{1,2}}:\d{{2}}))?$')
-HEADER = re.compile(r'^[а-я]+ (20\d\d)$')
+HEADER = re.compile(r'^(янв|фев|мар|апр|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]* (20\d\d)$')
+MONTH_HEADERS = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек')
+# строка «организация / врач» под названием приёма: сама по себе названием не является
+WHO_LINE = re.compile(r'^(ГБУЗ|ГАУЗ|ФГБ|Государственное|АО |ООО )')
 year = time.localtime().tm_year
 
 
-def sh(command):
-    r = subprocess.run([ADB, 'shell', command], capture_output=True, timeout=60)
-    if r.returncode and b'device' in r.stderr:
+def wait_for_phone():
+    """USB-связь иногда пропадает на несколько секунд: ждать переподключения, а не останавливаться."""
+    try:
+        subprocess.run([ADB, 'wait-for-device'], timeout=60)
+    except subprocess.TimeoutExpired:
         sys.exit('СТОП: телефон отключился')
-    return r.stdout.decode('utf-8', 'replace')
+
+
+def sh(command):
+    for _ in range(3):
+        r = subprocess.run([ADB, 'shell', command], capture_output=True, timeout=60)
+        if not (r.returncode and b'device' in r.stderr):
+            return r.stdout.decode('utf-8', 'replace')
+        print('связь с телефоном пропала, жду', flush=True)
+        wait_for_phone()
+        time.sleep(3)
+    sys.exit('СТОП: телефон отключается раз за разом, проверьте кабель')
 
 
 def q(s):
@@ -129,10 +144,13 @@ def items(ns):
     """Карточки списка на экране. Анализы: название, дата. Приёмы: врач (должность), организация и ФИО, дата."""
     global year
     res, seen, above = [], {}, []
+    # список идёт от новых к старым: карточки над первым заголовком месяца новее его
+    first = next((m for m in (HEADER.match(t) for t, _ in ns) if m), None)
+    newer_than = (MONTH_HEADERS.index(first[1]) + 1, int(first[2])) if first else None
     for t, b in ns:
         h = HEADER.match(t)
         if h:
-            year, above = int(h.group(1)), []
+            year, above, newer_than = int(h.group(2)), [], None
             continue
         if t in SKIP or b[1] >= 2433:
             continue
@@ -147,12 +165,15 @@ def items(ns):
             title, who = card[-1], ''
         elif len(card) > 1:
             title, who = card[-2], card[-1]
-        elif not DOCTOR.search(card[-1]) and not card[-1].startswith('ГБУЗ'):
+        elif not DOCTOR.search(card[-1]) and not WHO_LINE.match(card[-1]):
             title, who = card[-1], ''
         else:
             continue  # название уехало за верх экрана: карточка уже обработана выше
         d, mon, y, hm = m.groups()
-        iso = f'{int(y) if y else year}-{NUM[mon]:02d}-{int(d):02d}'
+        card_year = year
+        if newer_than:
+            card_year = newer_than[1] + (NUM[mon] <= newer_than[0])
+        iso = f'{int(y) if y else card_year}-{NUM[mon]:02d}-{int(d):02d}'
         key = f'{iso}|{hm or ""}|{title}' + (f'|{who}' if who else '')
         seen[key] = seen.get(key, 0) + 1
         if seen[key] > 1:
@@ -170,10 +191,41 @@ def exists(path):
 
 
 def to_list():
-    for _ in range(3):
+    for _ in range(4):
         if on_list(nodes()):
             return
-        back()
+        if APP in current_window():
+            back()
+        else:  # после сохранения может остаться файловый менеджер
+            sh(f'monkey -p {APP} -c android.intent.category.LAUNCHER 1')
+            time.sleep(3)
+
+
+def open_share_sheet(share):
+    """Нажать «Поделиться». False, если приложение не смогло преобразовать документ."""
+    for _ in range(4):  # кнопку может закрыть всплывшее уведомление
+        if APP not in current_window():
+            sys.exit('СТОП: на экране другое приложение')
+        tap(share)
+        time.sleep(3)
+        if 'HwChooserActivity' in current_window():
+            return True
+        ns = nodes()
+        if any('Не удалось преобразовать' in t for t, _ in ns):
+            retry, cancel = find('Попробовать ещё раз')(ns), find('Отменить')(ns)
+            if retry:
+                tap(retry)
+                time.sleep(5)
+                if 'HwChooserActivity' in current_window():
+                    return True
+                cancel = find('Отменить')(nodes())
+            if cancel:
+                tap(cancel)
+                time.sleep(2)
+            return False
+        time.sleep(5)
+    focus('HwChooserActivity')
+    return True
 
 
 def export(it):
@@ -208,15 +260,9 @@ def export(it):
     rec = {'text': [t for t, b in ns if b[1] >= 320]}
     time.sleep(1)
     before = pdfs()
-    for _ in range(4):  # кнопку может закрыть всплывшее уведомление
-        if APP not in current_window():
-            sys.exit('СТОП: на экране другое приложение')
-        tap(share)
-        time.sleep(3)
-        if 'HwChooserActivity' in current_window():
-            break
-        time.sleep(5)
-    focus('HwChooserActivity')
+    if not open_share_sheet(share):
+        to_list()
+        return {**rec, 'error': 'приложение не смогло сделать PDF'}
     time.sleep(1.5)
     sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
     focus('PickPathActivity')
@@ -227,7 +273,7 @@ def export(it):
     new = set()
     for _ in range(10):
         time.sleep(1)
-        new = {f for f in pdfs() - before if re.match(r'\d{4}-\d\d-\d\d ', f)}
+        new = pdfs() - before  # имя задаёт приложение: «ГГГГ-ММ-ДД ...pdf» или meddoc.pdf
         if new:
             break
     if len(new) != 1:
@@ -359,6 +405,7 @@ def main():
     names = list(SECTIONS) if args.section == 'all' else [args.section]
     limit = args.limit
     os.makedirs(DATA_DIR, exist_ok=True)
+    wait_for_phone()
     devices = subprocess.run([ADB, 'devices'], capture_output=True, text=True).stdout.split('\n')[1:]
     if sum(line.endswith('\tdevice') for line in devices) != 1:
         sys.exit('СТОП: нужен ровно один телефон с разрешённой отладкой по USB (adb devices)')
