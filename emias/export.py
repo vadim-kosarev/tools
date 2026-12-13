@@ -22,6 +22,7 @@ SCREEN = '1256x2760'
 SAVE_AS = (719, 2360)  # кнопка «Сохранить как»: лист «Поделиться» не читается uiautomator'ом
 DEST = '/sdcard/vkshare/EMIAS'
 DL = '/sdcard/Download'
+SCAN_DIR = '/sdcard/Pictures/Downloads'  # «Сохранить» в листе «Поделиться» для картинки молча кладёт файл сюда
 # on a PC: where Resilio Sync delivers the files; in Termux: the export folder itself
 DATA_DIR = os.environ.get('EMIAS_DATA_DIR', '/sdcard/vkshare/EMIAS' if ON_DEVICE else r'H:\vkshare\EMIAS')
 # раздел: заголовок в приложении, файл-список, подпапка для PDF
@@ -39,6 +40,13 @@ MONTH_HEADERS = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'и
 # строка «организация / врач» под названием приёма: сама по себе названием не является
 WHO_LINE = re.compile(r'^(ГБУЗ|ГАУЗ|ФГБ|Государственное|АО |ООО )')
 year = time.localtime().tm_year
+DOC_TIMEOUT = 150  # секунд на один документ: зависший экран должен стать записью об ошибке, а не многоминутной паузой
+doc_deadline = None
+EXPORT_EXT = ('.pdf', '.jpg', '.jpeg', '.png')  # сканы приходят картинкой, а не PDF
+
+
+class DocumentTimeout(Exception):
+    """Документ не удалось выгрузить за DOC_TIMEOUT секунд."""
 
 
 class RishSession:
@@ -115,6 +123,8 @@ def nodes():
     deadline = time.time() + 60  # пока крутится загрузка, uiautomator не может снять экран
     reason = ''
     while time.time() < deadline:
+        if doc_deadline and time.time() > doc_deadline:
+            raise DocumentTimeout
         xml = sh('rm -f /sdcard/ui_tmp.xml; uiautomator dump /sdcard/ui_tmp.xml 2>&1; '
                  'cat /sdcard/ui_tmp.xml 2>/dev/null')
         reason, start, xml = xml.partition('<?xml')  # до XML - сообщение самого uiautomator
@@ -282,8 +292,10 @@ def items(ns):
     return res
 
 
-def pdfs():
-    return set(line for line in sh(f'ls -1 {DL}').splitlines() if line.lower().endswith('.pdf'))
+def pdfs(scan=False):
+    """Новые файлы выгрузки: PDF в Download, для скана - картинка в галерее (Pictures/Downloads)."""
+    ext = EXPORT_EXT if scan else ('.pdf',)
+    return set(line for line in sh(f'ls -1 {SCAN_DIR if scan else DL}').splitlines() if line.lower().endswith(ext))
 
 
 def exists(path):
@@ -337,11 +349,13 @@ def open_share_sheet(share):
 def export(it):
     """Открыть результат, сохранить PDF через «Поделиться» и перенести в DEST."""
     tap(it['bounds'])
+    card = []
     for _ in range(2):
         _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Посмотреть документ')(ns)
                      or find('Поделиться')(ns))
         view = find('Посмотреть документ')(ns)
-        if view:  # онлайн-приём: перед документом карточка приёма
+        if view:  # онлайн-приём или скан: перед документом карточка
+            card = [t for t, b in ns if b[1] >= 320]
             tap(view)
             _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Поделиться')(ns))
         retry = find('Попробовать ещё раз')(ns)
@@ -351,7 +365,8 @@ def export(it):
         time.sleep(2)
     def loaded(ns):
         if TITLE == 'Анализы':
-            ok = any(t.startswith('Дата') or 'Результат' in t for t, _ in ns)
+            # просмотрщик скана: только «Закрыть» и «Поделиться», текста результата на экране нет
+            ok = any(t.startswith('Дата') or 'Результат' in t for t, _ in ns) or find('Закрыть')(ns)
         else:
             ok = any(b[1] >= 320 for t, b in ns)
         return find('Поделиться')(ns) if ok else None
@@ -361,33 +376,57 @@ def export(it):
         texts = [t for t, _ in ns]
         to_list()
         return {'error': 'документ не загрузился', 'text': texts}
-    rec = {'text': [t for t, b in ns if b[1] >= 320]}
-    before = pdfs()
+    scan = bool(view and find('Закрыть')(ns))
+    rec = {'text': card if scan else [t for t, b in ns if b[1] >= 320]}
+    if scan:
+        rec['scan'] = True
+    before = pdfs(scan)
     if not open_share_sheet(share):
         to_list()
         return {**rec, 'error': 'приложение не смогло сделать PDF'}
-    for _ in range(3):  # лист выезжает с анимацией, первое нажатие может не попасть
-        time.sleep(0.6)
-        sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
-        if appears('PickPathActivity', 3) or 'HwChooserActivity' not in current_window():
-            break
-    focus('PickPathActivity')
-    done, ns = wait(find('Done'), 6)
-    if not done or not any('"Download"' in t for t, _ in ns):
-        sys.exit('СТОП: неожиданный диалог сохранения')
-    tap(done)
     new = set()
-    for _ in range(40):
-        time.sleep(0.25)
-        new = pdfs() - before  # имя задаёт приложение: «ГГГГ-ММ-ДД ...pdf» или meddoc.pdf
-        if new:
-            break
+    if scan:
+        # у листа для картинки нет диалога: «Сохранить» молча пишет файл. Нажимать повторно только
+        # если файла так и нет, иначе в галерее остаются копии «(2)», «(3)»
+        for _ in range(3):
+            time.sleep(0.6)
+            sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+            for _ in range(20):
+                time.sleep(0.25)
+                new = pdfs(scan) - before
+                if new:
+                    break
+            if new:
+                break
+        for _ in range(3):  # лист «Поделиться» uiautomator не читает: закрыть его до чтения экрана
+            if 'HwChooserActivity' in current_window():
+                back()
+        if not new:
+            to_list()
+            return {**rec, 'error': 'скан: файл не появился в Pictures/Downloads'}
+    else:
+        for _ in range(3):  # лист выезжает с анимацией, первое нажатие может не попасть
+            time.sleep(0.6)
+            sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+            if appears('PickPathActivity', 3) or 'HwChooserActivity' not in current_window():
+                break
+        focus('PickPathActivity')
+        done, ns = wait(find('Done'), 6)
+        if not done or not any('"Download"' in t for t, _ in ns):
+            sys.exit('СТОП: неожиданный диалог сохранения')
+        tap(done)
+        for _ in range(40):
+            time.sleep(0.25)
+            new = pdfs(scan) - before  # имя задаёт приложение: «ГГГГ-ММ-ДД ...pdf» или meddoc.pdf
+            if new:
+                break
     if len(new) != 1:
-        sys.exit(f'СТОП: ждал один новый PDF, получил {new or "ни одного"}')
+        sys.exit(f'СТОП: ждал один новый файл, получил {new or "ни одного"}')
     src = new.pop()
+    folder = SCAN_DIR if scan else DL
     size = None
     for _ in range(40):  # переносить только дописанный файл
-        previous, size = size, sh(f'stat -c %s {q(DL + "/" + src)}').strip()
+        previous, size = size, sh(f'stat -c %s {q(folder + "/" + src)}').strip()
         if size == previous and size != '0':
             break
         time.sleep(0.3)
@@ -395,10 +434,11 @@ def export(it):
     title = it['title'] + (f' - {doctor.group()}' if doctor else '')
     title = re.sub(r'[\\/:*?"<>|]', '_', title)[:80].strip(' .')
     base = f"{it['date']} {it['time'].replace(':', '')} {title}".replace('  ', ' ')
-    name, i = base + '.pdf', 2
+    ext = os.path.splitext(src)[1].lower() or '.pdf'
+    name, i = base + ext, 2
     while exists(f'{DEST}/{name}'):
-        name, i = f'{base} ({i}).pdf', i + 1
-    sh(f'mv {q(DL + "/" + src)} {q(DEST + "/" + name)}')
+        name, i = f'{base} ({i}){ext}', i + 1
+    sh(f'mv {q(folder + "/" + src)} {q(DEST + "/" + name)}')
     if not exists(f'{DEST}/{name}'):
         sys.exit(f'СТОП: не удалось перенести {src}')
     rec['file'] = name
@@ -413,7 +453,7 @@ def use(name):
 
 
 def run(limit):
-    global year
+    global year, doc_deadline
     year = time.localtime().tm_year
     print(f'=== {TITLE}')
     sh(f'mkdir -p {q(DEST)}')
@@ -442,7 +482,16 @@ def run(limit):
             if todo:
                 it = todo[0]
                 info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
-                done[it['key']] = {**info, **export(it)}
+                doc_deadline = time.time() + DOC_TIMEOUT
+                try:
+                    result = export(it)
+                except DocumentTimeout:
+                    doc_deadline = None
+                    result = {'error': f'таймаут {DOC_TIMEOUT} с на документ'}
+                    open_list()  # закрывает брошенные диалоги и возвращает к списку
+                finally:
+                    doc_deadline = None
+                done[it['key']] = {**info, **result}
                 with open(STORE, 'w', encoding='utf-8') as f:
                     json.dump(done, f, ensure_ascii=False, indent=1)
                 rec = done[it['key']]
@@ -502,7 +551,7 @@ def parse_pdfs():
     fields = ('test', 'result', 'norm', 'deviation', 'criticality', 'unit')
     waiting = 0
     for v in done.values():
-        if 'file' not in v or mark in v:
+        if 'file' not in v or mark in v or not v['file'].lower().endswith('.pdf'):  # сканы - картинки, разбирать нечего
             continue
         path = os.path.join(folder, v['file'])
         if not os.path.exists(path) or not is_complete_pdf(path):  # ещё не приехал синхронизацией
