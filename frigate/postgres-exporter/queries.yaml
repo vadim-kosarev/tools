@@ -44,6 +44,27 @@ frigate_processed_total:
         usage: "COUNTER"
         description: "Total number of events successfully processed by process_frigate_events for this pipeline (use rate()/increase() for events/min). PROCESSED is terminal -- never reverts, safe as a counter."
 
+frigate_active_events:
+  query: |
+    SELECT label, count(*) AS count
+    FROM (
+      SELECT DISTINCT ON (COALESCE(data->'after'->>'id', data->'before'->>'id'))
+        COALESCE(data->'after'->>'id', data->'before'->>'id') AS fid,
+        label, event_type
+      FROM data_events
+      WHERE created_at > now() - interval '30 minutes'
+      ORDER BY COALESCE(data->'after'->>'id', data->'before'->>'id'), created_at DESC
+    ) latest
+    WHERE event_type != 'end'
+    GROUP BY label
+  metrics:
+    - label:
+        usage: "LABEL"
+        description: "Frigate object label (car, person, dog, ...)"
+    - count:
+        usage: "GAUGE"
+        description: "Number of currently in-progress Frigate events (last message for this Frigate event id, among events seen in the last 30 minutes, is not 'end'). Snapshot, not a rate -- use as-is, not with rate()/increase()."
+
 frigate_anpr_backlog:
   query: |
     SELECT status, count(*) AS count
