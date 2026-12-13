@@ -180,6 +180,26 @@ services:
       - docker-network
 
   # ----------------------------------------------------------------------------------------------------------------------------------------
+  # pushgateway — для track_mqtt.py (репозиторий rgzz): количество активных
+  # (ещё не end) Frigate-событий пушится сюда напрямую на каждое new/update
+  # MQTT-сообщение, без ожидания scrape_interval+SQL-запроса, как у
+  # postgres_exporter выше (frigate_anpr_backlog и т.д. — тот же показатель,
+  # но с задержкой до 60с через полный путь MQTT->Postgres->SQL).
+  # Prometheus на luigi скрейпит это как обычную цель (job
+  # "frigate_pushgateway", luigi/prometheus/prometheus.yml в репозитории vps,
+  # honor_labels: true — иначе скрейп перезатрёт job/instance из push).
+  # ----------------------------------------------------------------------------------------------------------------------------------------
+  pushgateway:
+    image: prom/pushgateway:latest
+    container_name: pushgateway
+    hostname: pushgateway
+    restart: unless-stopped
+    ports:
+      - "9091:9091"
+    networks:
+      - docker-network
+
+  # ----------------------------------------------------------------------------------------------------------------------------------------
   video-search:
     build: ./video-search
     container_name: video-search
