@@ -14,12 +14,14 @@ import xml.etree.ElementTree as ET
 
 sys.stdout.reconfigure(encoding='utf-8')
 ADB = shutil.which('adb') or os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
+ON_DEVICE = os.path.isdir('/data/data/com.termux')  # запуск в Termux на самом телефоне
 APP = 'com.programmisty.emiasapp'
 SCREEN = '1256x2760'
 SAVE_AS = (719, 2360)  # кнопка «Сохранить как»: лист «Поделиться» не читается uiautomator'ом
 DEST = '/sdcard/vkshare/EMIAS'
 DL = '/sdcard/Download'
-DATA_DIR = os.environ.get('EMIAS_DATA_DIR', r'H:\vkshare\EMIAS')  # where Resilio Sync delivers the files
+# on a PC: where Resilio Sync delivers the files; in Termux: the export folder itself
+DATA_DIR = os.environ.get('EMIAS_DATA_DIR', '/sdcard/vkshare/EMIAS' if ON_DEVICE else r'H:\vkshare\EMIAS')
 # раздел: заголовок в приложении, файл-список, подпапка для PDF
 SECTIONS = {
     'visits': ('Приёмы', 'visits.json', 'Приёмы'),
@@ -37,8 +39,25 @@ WHO_LINE = re.compile(r'^(ГБУЗ|ГАУЗ|ФГБ|Государственно�
 year = time.localtime().tm_year
 
 
+def shell_argv(command):
+    """adb shell с компьютера, rish (Shizuku) на самом телефоне: права и команды одинаковые."""
+    return ['rish', '-c', command] if ON_DEVICE else [ADB, 'shell', command]
+
+
+def run_shell(command):
+    env = {**os.environ, 'RISH_APPLICATION_ID': 'com.termux'} if ON_DEVICE else None
+    try:
+        return subprocess.run(shell_argv(command), capture_output=True, timeout=60, env=env)
+    except FileNotFoundError:
+        sys.exit('СТОП: не найден rish, см. README.md, раздел про Termux' if ON_DEVICE else 'СТОП: не найден adb')
+
+
 def wait_for_phone():
     """USB-связь иногда пропадает на несколько секунд: ждать переподключения, а не останавливаться."""
+    if ON_DEVICE:
+        if run_shell('id -u').returncode:
+            sys.exit('СТОП: Shizuku не отвечает. Запустите службу в приложении Shizuku и дайте доступ Termux')
+        return
     try:
         subprocess.run([ADB, 'wait-for-device'], timeout=60)
     except subprocess.TimeoutExpired:
@@ -47,8 +66,8 @@ def wait_for_phone():
 
 def sh(command):
     for _ in range(3):
-        r = subprocess.run([ADB, 'shell', command], capture_output=True, timeout=60)
-        if not (r.returncode and b'device' in r.stderr):
+        r = run_shell(command)
+        if ON_DEVICE or not (r.returncode and b'device' in r.stderr):
             return r.stdout.decode('utf-8', 'replace')
         print('связь с телефоном пропала, жду', flush=True)
         wait_for_phone()
@@ -204,6 +223,8 @@ def to_list():
 def open_share_sheet(share):
     """Нажать «Поделиться». False, если приложение не смогло преобразовать документ."""
     for _ in range(4):  # кнопку может закрыть всплывшее уведомление
+        if 'HwChooserActivity' in current_window():  # лист мог открыться с задержкой
+            return True
         if APP not in current_window():
             sys.exit('СТОП: на экране другое приложение')
         tap(share)
@@ -346,6 +367,15 @@ def run(limit):
     print(f'Новых: {count}, всего в {os.path.basename(STORE)}: {len(done)}, с ошибкой: {len(failed)}')
 
 
+def is_complete_pdf(path):
+    """Синхронизация может показать файл раньше, чем довезёт содержимое."""
+    with open(path, 'rb') as f:
+        if f.read(5) != b'%PDF-':
+            return False
+        f.seek(max(0, os.path.getsize(path) - 1024))
+        return b'%%EOF' in f.read()
+
+
 def parse_pdfs():
     """Дописать в json данные из PDF: показатели анализов (экран их обрезает) и текст протоколов."""
     try:
@@ -366,7 +396,7 @@ def parse_pdfs():
         if 'file' not in v or mark in v:
             continue
         path = os.path.join(folder, v['file'])
-        if not os.path.exists(path):  # ещё не приехал синхронизацией
+        if not os.path.exists(path) or not is_complete_pdf(path):  # ещё не приехал синхронизацией
             waiting += 1
             continue
         with pdfplumber.open(path) as pdf:
@@ -389,9 +419,35 @@ def parse_pdfs():
           f"ждут синхронизации: {waiting}")
 
 
+def merge_lists():
+    """Объединить списки выгруженного на компьютере и телефоне: синхронизация папки в обе стороны не гарантирована."""
+    if ON_DEVICE:
+        return
+    for _, store, _ in SECTIONS.values():
+        local, remote = os.path.join(DATA_DIR, store), f'/sdcard/vkshare/EMIAS/{store}'
+        lists = []
+        if exists(remote):
+            lists.append(json.loads(sh(f'cat {q(remote)}')))
+        if os.path.exists(local):
+            with open(local, encoding='utf-8') as f:
+                lists.append(json.load(f))
+        merged = {}
+        for entries in lists:
+            for key, value in entries.items():
+                # запись с файлом и разобранным PDF полнее записи без них
+                if len({'file', 'tests', 'from_pdf'} & value.keys()) >= len({'file', 'tests', 'from_pdf'} & merged.get(key, {}).keys()):
+                    merged[key] = value
+        if merged:
+            with open(local, 'w', encoding='utf-8') as f:
+                json.dump(merged, f, ensure_ascii=False, indent=1)
+            subprocess.run([ADB, 'push', local, remote], capture_output=True, check=True, timeout=60)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Выгрузка из ЕМИАС.ИНФО в PDF через adb.')
-    parser.add_argument('section', nargs='?', choices=['all', *SECTIONS], help='что выгружать')
+    parser.add_argument('section', nargs='?', choices=['all', 'parse', 'sync', *SECTIONS],
+                        help='что выгружать; parse - только разобрать уже выгруженные PDF, телефон не нужен; '
+                             'sync - только объединить списки на компьютере и телефоне')
     parser.add_argument('limit', nargs='?', type=int, default=10 ** 6, help='не больше стольких новых на раздел')
     args = parser.parse_args()
     if not args.section:
@@ -405,19 +461,31 @@ def main():
     names = list(SECTIONS) if args.section == 'all' else [args.section]
     limit = args.limit
     os.makedirs(DATA_DIR, exist_ok=True)
+    if args.section == 'parse':
+        for name in SECTIONS:
+            use(name)
+            parse_pdfs()
+        return
     wait_for_phone()
-    devices = subprocess.run([ADB, 'devices'], capture_output=True, text=True).stdout.split('\n')[1:]
-    if sum(line.endswith('\tdevice') for line in devices) != 1:
-        sys.exit('СТОП: нужен ровно один телефон с разрешённой отладкой по USB (adb devices)')
+    if not ON_DEVICE:
+        devices = subprocess.run([ADB, 'devices'], capture_output=True, text=True).stdout.split('\n')[1:]
+        if sum(line.endswith('\tdevice') for line in devices) != 1:
+            sys.exit('СТОП: нужен ровно один телефон с разрешённой отладкой по USB (adb devices)')
+    if args.section == 'sync':
+        merge_lists()
+        return
     if 'isKeyguardShowing=true' in sh('dumpsys window | grep isKeyguardShowing'):
         sys.exit('СТОП: разблокируйте телефон')
     if SCREEN not in sh('wm size'):
         sys.exit(f'СТОП: скрипт настроен на экран {SCREEN}, проверьте координаты')
     stay_on = sh('settings get global stay_on_while_plugged_in').strip()
     heads_up = sh('settings get global heads_up_notifications_enabled').strip()
+    screen_off = sh('settings get system screen_off_timeout').strip()
     sh('svc power stayon usb')
+    sh('settings put system screen_off_timeout 1800000')  # без кабеля stayon не действует
     sh('settings put global heads_up_notifications_enabled 0')  # баннеры перекрывают кнопки
     try:
+        merge_lists()
         for name in names:
             use(name)
             run(limit)
@@ -425,10 +493,15 @@ def main():
         sh(f'settings put global stay_on_while_plugged_in {stay_on if stay_on.isdigit() else 0}')
         sh(f'settings put global heads_up_notifications_enabled {heads_up}' if heads_up.isdigit()
            else 'settings delete global heads_up_notifications_enabled')
+        if screen_off.isdigit():
+            sh(f'settings put system screen_off_timeout {screen_off}')
         sh('rm -f /sdcard/ui_tmp.xml')
+        if ON_DEVICE:  # вернуться в Termux, чтобы увидеть итог
+            sh('monkey -p com.termux -c android.intent.category.LAUNCHER 1')
         for name in names:
             use(name)
             parse_pdfs()
+        merge_lists()
 
 
 if __name__ == '__main__':
