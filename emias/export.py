@@ -16,6 +16,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 ADB = shutil.which('adb') or os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
 ON_DEVICE = os.path.isdir('/data/data/com.termux')  # запуск в Termux на самом телефоне
 APP = 'com.programmisty.emiasapp'
+ACTIVITY = 'ru.solitclouds.android.emiasinfo.SplashScreenActivity'
 RISH_OUTPUT = '/sdcard/.emias_rish.out'
 SCREEN = '1256x2760'
 SAVE_AS = (719, 2360)  # кнопка «Сохранить как»: лист «Поделиться» не читается uiautomator'ом
@@ -144,24 +145,62 @@ def on_list(ns):
     return any(t == TITLE and b[1] < 300 for t, b in ns)
 
 
+def launch():
+    """То же, что нажатие на значок. monkey на телефоне без кабеля не всегда выводил приложение на экран."""
+    return sh(f'am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER '
+              f'-f 0x10200000 -n {APP}/{ACTIVITY} 2>&1')
+
+
+def page(ns):
+    """Что сейчас открыто в ЕМИАС и как оттуда идти к списку: (название, действие, цель)."""
+    if on_list(ns):
+        return f'список «{TITLE}»', None, None
+    entry = next((b for t, b in ns if t == TITLE and b[1] > 320), None)
+    if entry:
+        return f'есть пункт «{TITLE}»', 'tap', entry
+    if find('Вернуться назад')(ns):  # другой раздел или открытый документ
+        return 'внутренняя страница', 'back', None
+    tab = next((b for t, b in ns if t == 'Медкарта' and b[1] > 2300), None)
+    medcard = [t for t, _ in ns if t in ('Документы', 'Приёмы', 'Исследования', 'Выписки из стационаров', 'Справки')]
+    if medcard or any(t.startswith('Паспорт здоровья') for t, _ in ns):
+        # пункт не виден: выше или ниже экрана; сначала вверх к началу, потом вниз
+        page.scrolls += 1
+        return 'Медкарта, ищу раздел', 'scroll', (900, 2000) if page.scrolls % 6 < 3 else (2000, 900)
+    if tab:
+        return 'другая вкладка', 'tap', tab
+    return 'окно поверх приложения или неизвестная страница', 'back', None
+
+
+page.scrolls = 0
+
+
 def open_list():
     """Открыть приложение и дойти до Медкарта -> нужный раздел."""
     for _ in range(3):  # закрыть брошенный лист «Поделиться» или диалог сохранения
         if any(w in current_window() for w in ('HwChooserActivity', 'PickPathActivity')):
             back()
-    sh(f'monkey -p {APP} -c android.intent.category.LAUNCHER 1')
+    print('открываю ЕМИАС', flush=True)
+    output = launch()
     time.sleep(5)
-    for _ in range(10):
+    seen = None
+    for _ in range(15):
+        window = current_window()
+        if APP not in window:  # не нажимать «назад» в чужом приложении
+            print(f'ЕМИАС не на экране: {window.strip()} | {output.strip()}', flush=True)
+            output = launch()
+            time.sleep(5)
+            continue
         ns = nodes()
-        if on_list(ns):
+        name, action, target = page(ns)
+        if name != seen:
+            print('страница:', name, flush=True)
+            seen = name
+        if action is None:
             return
-        entry = next((b for t, b in ns if t == TITLE and b[1] > 320), None)
-        if entry:
-            tap(entry)
-        elif find('Вернуться назад')(ns):
-            sh('input keyevent 4')
-        elif find('Медкарта')(ns):
-            tap(find('Медкарта')(ns))
+        if action == 'tap':
+            tap(target)
+        elif action == 'scroll':  # на Медкарте список разделов прокручивается
+            sh(f'input swipe 628 {target[0]} 628 {target[1]} 600')
         else:
             sh('input keyevent 4')
         time.sleep(3)
@@ -225,7 +264,7 @@ def to_list():
         if APP in current_window():
             back()
         else:  # после сохранения может остаться файловый менеджер
-            sh(f'monkey -p {APP} -c android.intent.category.LAUNCHER 1')
+            launch()
             time.sleep(3)
 
 
@@ -349,7 +388,7 @@ def run(limit):
         if new == ns:
             break
         ns = new
-    count, still, last = 0, 0, None
+    count, still, last, skipping = 0, 0, None, False
     while count < limit:
         ns = nodes()
         if not on_list(ns):
@@ -365,6 +404,9 @@ def run(limit):
             count += 1
             print(count, it['date'], it['time'], it['title'], '->', rec.get('file') or rec['error'], flush=True)
             continue
+        if not skipping:
+            print('листаю список, ищу ещё не выгруженные (это может занять несколько минут)', flush=True)
+            skipping = True
         still = still + 1 if ns == last else 0
         last = ns
         if still >= 3:
@@ -387,6 +429,8 @@ def is_complete_pdf(path):
 
 def parse_pdfs():
     """Дописать в json данные из PDF: показатели анализов (экран их обрезает) и текст протоколов."""
+    if ON_DEVICE:  # телефон только скачивает PDF, разбор - на компьютере
+        return
     try:
         import pdfplumber
     except ImportError:
@@ -506,7 +550,7 @@ def main():
             sh(f'settings put system screen_off_timeout {screen_off}')
         sh('rm -f /sdcard/ui_tmp.xml')
         if ON_DEVICE:  # вернуться в Termux, чтобы увидеть итог
-            sh('monkey -p com.termux -c android.intent.category.LAUNCHER 1')
+            sh('am start -f 0x10200000 -n com.termux/.app.TermuxActivity')
         for name in names:
             use(name)
             parse_pdfs()

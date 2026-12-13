@@ -24,7 +24,7 @@ cat > "$PREFIX/bin/emias" <<'WRAPPER'
 termux-wake-lock
 trap termux-wake-unlock EXIT
 [ $# -gt 0 ] || set -- all
-python "$HOME/emias/export.py" "$@"
+python -u "$HOME/emias/export.py" "$@" 2>&1 | tee -i /sdcard/vkshare/EMIAS/termux/log.txt
 WRAPPER
 chmod +x "$PREFIX/bin/emias"
 
