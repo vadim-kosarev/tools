@@ -46,11 +46,11 @@ def convert(pdf_path: pathlib.Path) -> pathlib.Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('folder', type=pathlib.Path, help='папка с PDF')
+    parser.add_argument('folder', type=pathlib.Path, help='папка с PDF, включая вложенные')
     parser.add_argument('--force', action='store_true', help='переписать уже существующие .md')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(message)s')
-    for pdf_path in sorted(args.folder.glob('*.pdf')):
+    for pdf_path in sorted(args.folder.rglob('*.pdf')):
         if args.force or not pdf_path.with_suffix('.md').exists():
             target = convert(pdf_path)
             log.info('%s: %d знаков', target.name, len(target.read_text(encoding='utf-8')))
