@@ -50,8 +50,11 @@ def ru_date(iso: str) -> str:
 
 def write(entries: dict, path: str) -> None:
     indicators: dict[str, dict] = {}
-    missing = []
+    missing, conclusions = [], []
     for entry in entries.values():
+        if entry.get('conclusion'):  # гистология и подобное: не показатели, а текст заключения
+            conclusions.append(entry)
+            continue
         if not entry.get('tests'):
             missing.append(entry)
             continue
@@ -91,6 +94,10 @@ def write(entries: dict, path: str) -> None:
         for date, at, result, unit, norm, mark, title in sorted(group['rows'], reverse=True):
             out.append(f'| {ru_date(date)} | {at} | {cell(result)} | {cell(unit)} | {cell(norm)} | {mark} | '
                        f'{cell(title)} |')
+    out += ['', '## Заключения (гистология, иммуногистохимия)']
+    for entry in sorted(conclusions, key=lambda e: e['date'], reverse=True):
+        out += ['', f'### {ru_date(entry["date"])} {entry["title"]}', '', entry['conclusion'], '',
+                f'Файл: `Анализы/{entry.get("file", "")}`']
     out += ['', '## Документы без значений в этом файле', '',
             'Не загрузились в приложении или пришли картинкой: смотреть в ЕМИАС или в папке `Анализы`.', '',
             '| Дата | Время | Документ | Причина | Файл |', '|---|---|---|---|---|']
