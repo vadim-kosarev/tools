@@ -493,12 +493,13 @@ def run(limit, full=False):
     done = {}
     if os.path.exists(STORE):
         with open(STORE, encoding='utf-8') as f:
-            done = {k: v for k, v in json.load(f).items() if 'file' in v}  # ошибки пробуем заново
+            done = json.load(f)
+    have = {k for k, v in done.items() if 'file' in v}  # ошибки остаются в списке, но пробуем их заново
     since = ''  # пустая строка - весь список
-    if done and not full:
-        newest = max(v['date'] for v in done.values())
+    if have and not full:
+        newest = max(done[k]['date'] for k in have)
         since = (date.fromisoformat(newest) - timedelta(days=LOOKBACK_DAYS)).isoformat()
-        print(f'выгружено раньше: {len(done)}, самый новый от {newest}; ищу новые с {since}')
+        print(f'выгружено раньше: {len(have)}, самый новый от {newest}; ищу новые с {since}')
     open_list()
     ns = nodes()
     for _ in range(60):  # в начало списка
@@ -517,7 +518,7 @@ def run(limit, full=False):
             if not on_list(ns):
                 sys.exit('СТОП: приложение ушло со списка')
             cards = items(ns)
-            todo = [i for i in cards if i['key'] not in done and i['date'] >= since]
+            todo = [i for i in cards if i['key'] not in have and i['date'] >= since]
             if todo:
                 it = todo[0]
                 info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
@@ -531,6 +532,7 @@ def run(limit, full=False):
                 finally:
                     doc_deadline = None
                 done[it['key']] = {**info, **result}
+                have.add(it['key'])  # не повторять в этом запуске, даже если не вышло
                 with open(STORE, 'w', encoding='utf-8') as f:
                     json.dump(done, f, ensure_ascii=False, indent=1)
                 rec = done[it['key']]
