@@ -543,6 +543,7 @@ def parse_pdfs():
         return
     if not os.path.exists(STORE):
         return
+    import report  # на телефон копируется один export.py, разбор там не нужен
     with open(STORE, encoding='utf-8') as f:
         done = json.load(f)
     visits = TITLE == 'Приёмы'
@@ -569,12 +570,17 @@ def parse_pdfs():
                         cells = [' '.join((c or '').split()) for c in row]
                         if len(cells) == len(fields) and cells[0] != 'Тест':
                             rows.append(dict(zip(fields, cells)))
+            texts = [page.extract_text() or '' for page in pdf.pages]
+        if not visits:
+            rows = rows or report.rows_from_text([line for page in texts for line in page.splitlines()])
         if rows:
             v['tests'] = rows
     with open(STORE, 'w', encoding='utf-8') as f:
         json.dump(done, f, ensure_ascii=False, indent=1)
     print(f"{os.path.basename(STORE)}: разобрано PDF {sum(mark in v for v in done.values())} из {len(done)}, "
           f"ждут синхронизации: {waiting}")
+    if not visits:
+        report.write(done, os.path.join(DATA_DIR, 'analyses.md'))
 
 
 def merge_lists():
