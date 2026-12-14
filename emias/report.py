@@ -111,3 +111,60 @@ def write(entries: dict, path: str) -> None:
     os.replace(temporary, path)
     print(f'{os.path.basename(path)}: показателей {len(ordered)}, значений {sum(len(g["rows"]) for g in ordered)}, '
           f'документов без значений {len(missing)}')
+
+
+def conclusion(lines: list) -> list:
+    """Заключение из текста исследования: от последней строки «Заключение» до служебных полей."""
+    starts = [i for i, line in enumerate(lines) if re.match(r'\s*заключение', line, re.I)]
+    if not starts:
+        return []
+    out = [lines[starts[-1]]]
+    for line in lines[starts[-1] + 1:]:
+        if re.match(r'(Оборудование|Рекомендации|Исследование проведено|Идентификатор|Тип чтения)', line):
+            break
+        out.append(line)
+    return out
+
+
+def study_body(lines: list) -> list:
+    """Текст без шапки (дата, полис, учреждение) и без хвоста с паспортом прибора."""
+    start = next((i for i, line in enumerate(lines[:10]) if line.startswith('ФИО:')), -1) + 1
+    end = next((i for i, line in enumerate(lines) if line.startswith('Оборудование Название')), len(lines))
+    return lines[start:end]
+
+
+def write_studies(entries: dict, path: str) -> None:
+    ordered = sorted(entries.values(), key=lambda e: (e['date'], e.get('time', '')), reverse=True)
+    out = [
+        '# Исследования (ЕМИАС.ИНФО)',
+        '',
+        '> **Обновляемый файл.** Пересобирается из `studies.json` командой `python export.py parse`',
+        '> (в `tools/emias`). Руками не править: правки пропадут. Медицинские данные, никуда не отправлять.',
+        '',
+        f'Собран {time.strftime("%d.%m.%Y %H:%M")}. Исследований: {len(ordered)}.',
+        '',
+        '## Оглавление',
+        '',
+        '| Дата | Время | Исследование | Файл |',
+        '|---|---|---|---|',
+    ]
+    for e in ordered:
+        out.append(f'| {ru_date(e["date"])} | {e.get("time", "")} | {cell(e["title"])} | '
+                   f'{cell(e.get("file") or e.get("error", ""))} |')
+    for e in ordered:
+        out += ['', f'## {ru_date(e["date"])} {e.get("time", "")} {" ".join(e["title"].split())}', '']
+        out += [f'Организация: {e.get("who", "")}', f'Файл: {e.get("file") or "нет: " + e.get("error", "")}']
+        card = e.get('card', [])
+        if 'Прикреплённые файлы' in card:
+            names = [c for c in card[card.index('Прикреплённые файлы') + 1:]
+                     if c not in ('Посмотреть документ', 'Главный', 'Медкарта', 'Чаты', 'Ещё')]
+            out.append(f'Есть вложения в ЕМИАС, не выгружены: {", ".join(names)}')
+        if 'from_pdf' not in e:
+            continue
+        found = conclusion(e['text'])
+        if found:
+            out += ['', '### Заключение', ''] + found
+        out += ['', '### Полный текст', ''] + study_body(e['text'])
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out) + '\n')
+    print(f'{os.path.basename(path)}: исследований {len(ordered)}')

@@ -1,4 +1,4 @@
-"""Выгрузка из приложения ЕМИАС.ИНФО в PDF: протоколы приёмов и результаты анализов (adb + экран телефона).
+"""Выгрузка из приложения ЕМИАС.ИНФО в PDF: протоколы приёмов, результаты анализов и исследований (adb + экран телефона).
 
 Запуск и настройки - в README.md.
 """
@@ -30,12 +30,13 @@ DATA_DIR = os.environ.get('EMIAS_DATA_DIR', '/sdcard/vkshare/EMIAS' if ON_DEVICE
 SECTIONS = {
     'visits': ('Приёмы', 'visits.json', 'Приёмы'),
     'analyses': ('Анализы', 'results.json', 'Анализы'),
+    'studies': ('Исследования', 'studies.json', 'Исследования'),
 }
-SKIP = {'Вернуться назад', 'Приёмы', 'Анализы', 'Название', 'Врач, медорганизация', 'Онлайн'}
+SKIP = {'Вернуться назад', 'Приёмы', 'Анализы', 'Исследования', 'Название', 'Врач, медорганизация', 'Наименование, медорганизация', 'Онлайн'}
 DOCTOR = re.compile(r'[А-ЯЁ][а-яё-]+ [А-ЯЁ]\.(?: ?[А-ЯЁ]\.)?$')
 MONTHS = 'января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря'
 NUM = {m: i + 1 for i, m in enumerate(MONTHS.split('|'))}
-DATE = re.compile(rf'^(?:(?:Вчера|Сегодня), )?(\d{{1,2}}) ({MONTHS})(?: (\d{{4}}))?(?:[ ,]+(\d{{1,2}}:\d{{2}}))?$')
+DATE = re.compile(rf'^(?:(?:Вчера|Сегодня), )?(\d{{1,2}}) ({MONTHS})(?: (\d{{4}}))?(?:(?: в |[ ,]+)(\d{{1,2}}:\d{{2}}))?$')
 HEADER = re.compile(r'^(янв|фев|мар|апр|май|июн|июл|авг|сен|окт|ноя|дек)[а-я]* (20\d\d)$')
 MONTH_HEADERS = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек')
 # строка «организация / врач» под названием приёма: сама по себе названием не является
@@ -47,6 +48,11 @@ EXPORT_EXT = ('.pdf', '.jpg', '.jpeg', '.png')  # сканы приходят к
 # обычный запуск смотрит список только до уже выгруженного; результат может появиться позже своей даты,
 # поэтому с запасом: столько дней назад от самого нового выгруженного
 LOOKBACK_DAYS = 45
+# отладка без кабеля: снимки экранов первых сбоев запуска ложатся в logs
+DIAG_LIMIT = 3
+diag_left = 0
+last_xml = ''
+last_nodes = []
 
 
 class Log:
@@ -153,6 +159,7 @@ def q(s):
 
 def nodes():
     """Тексты на экране: [(текст, (x1, y1, x2, y2))]."""
+    global last_xml, last_nodes
     deadline = time.time() + 60  # пока крутится загрузка, uiautomator не может снять экран
     reason = ''
     while time.time() < deadline:
@@ -168,9 +175,24 @@ def nodes():
                 t = (n.get('text') or n.get('content-desc') or '').replace('\n', ' ').strip()
                 if t:
                     out.append((t, tuple(map(int, re.findall(r'\d+', n.get('bounds'))))))
+            last_xml, last_nodes = xml, out
             return out
         time.sleep(1.5)
     sys.exit(f'СТОП: не удаётся прочитать экран: {reason.strip()[:200]}')
+
+
+def diag(label):
+    """Последний прочитанный экран: тексты в журнал, полный XML рядом с ним."""
+    global diag_left
+    if diag_left <= 0:
+        return
+    diag_left -= 1
+    print(f'--- экран «{label}», окно: {current_window().strip()}')
+    for t, b in last_nodes:
+        print(f'    {b} {t}')
+    name = f'ui-{time.strftime("%Y-%m-%d_%H%M%S")}-{label}.xml'
+    with open(os.path.join(DATA_DIR, 'logs', name), 'w', encoding='utf-8') as f:
+        f.write(last_xml)
 
 
 def tap(b):
@@ -215,6 +237,20 @@ def focus(name):
     if appears(name, 10):
         return
     sys.exit(f'СТОП: не открылось окно {name}')
+
+
+def loading(ns):
+    return any(t == 'Идёт загрузка' for t, _ in ns)
+
+
+def loaded_list():
+    """Экран списка после окончания загрузки (ждать не дольше минуты)."""
+    deadline = time.time() + 60
+    ns = nodes()
+    while loading(ns) and time.time() < deadline:
+        time.sleep(1)
+        ns = nodes()
+    return ns
 
 
 def on_list(ns):
@@ -280,6 +316,7 @@ def open_list():
         else:
             sh('input keyevent 4')
         time.sleep(3)
+    diag('не нашёл раздел')
     sys.exit(f'СТОП: не нашёл раздел. Откройте Медкарта -> {TITLE} вручную и запустите снова')
 
 
@@ -379,6 +416,39 @@ def open_share_sheet(share):
     return True
 
 
+def save_shared(before):
+    """«Сохранить» в листе «Поделиться», не зная заранее, PDF там или картинка: (папка, новые файлы)."""
+    folder, new = DL, set()
+    for _ in range(3):
+        time.sleep(0.6)
+        sh(f'input tap {SAVE_AS[0]} {SAVE_AS[1]}')
+        for _ in range(16):
+            time.sleep(0.25)
+            if 'PickPathActivity' in current_window():  # PDF: ещё диалог выбора папки
+                done, ns = wait(find('Done'), 6)
+                if not done or not any('"Download"' in t for t, _ in ns):
+                    sys.exit('СТОП: неожиданный диалог сохранения')
+                tap(done)
+                for _ in range(40):
+                    time.sleep(0.25)
+                    new = pdfs() - before[DL]
+                    if new:
+                        break
+                return DL, new
+            for folder, scan in ((SCAN_DIR, True), (DL, False)):
+                new = pdfs(scan) - before[folder]
+                if new:
+                    break
+            if new:
+                break
+        if new or 'HwChooserActivity' not in current_window():
+            break
+    for _ in range(3):  # лист «Поделиться» uiautomator не читает: закрыть его до чтения экрана
+        if 'HwChooserActivity' in current_window():
+            back()
+    return folder, new
+
+
 def export(it):
     """Открыть результат, сохранить PDF через «Поделиться» и перенести в DEST."""
     tap(it['bounds'])
@@ -387,9 +457,11 @@ def export(it):
         _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Посмотреть документ')(ns)
                      or find('Поделиться')(ns))
         view = find('Посмотреть документ')(ns)
-        if view:  # онлайн-приём или скан: перед документом карточка
+        if view:  # онлайн-приём, скан или исследование: перед документом карточка
             card = [t for t, b in ns if b[1] >= 320]
             tap(view)
+            if TITLE == 'Исследования':
+                time.sleep(2)  # кнопка «Поделиться» может появиться раньше самого документа
             _, ns = wait(lambda ns: find('Попробовать ещё раз')(ns) or find('Поделиться')(ns))
         retry = find('Попробовать ещё раз')(ns)
         if not retry:
@@ -400,6 +472,8 @@ def export(it):
         if TITLE == 'Анализы':
             # просмотрщик скана: только «Закрыть» и «Поделиться», текста результата на экране нет
             ok = any(t.startswith('Дата') or 'Результат' in t for t, _ in ns) or find('Закрыть')(ns)
+        elif TITLE == 'Исследования':  # в просмотрщике может не быть ни одной строки текста
+            ok = True
         else:
             ok = any(b[1] >= 320 for t, b in ns)
         return find('Поделиться')(ns) if ok else None
@@ -413,12 +487,22 @@ def export(it):
     rec = {'text': card if scan else [t for t, b in ns if b[1] >= 320]}
     if scan:
         rec['scan'] = True
-    before = pdfs(scan)
+    study = TITLE == 'Исследования'
+    if study:  # описание есть только на карточке; разбор PDF потом заменит text, поэтому храним отдельно
+        rec.update(card=card, text=card or rec['text'])
+    before = {SCAN_DIR: pdfs(True), DL: pdfs(False)} if study else pdfs(scan)
     if not open_share_sheet(share):
         to_list()
         return {**rec, 'error': 'приложение не смогло сделать PDF'}
     new = set()
-    if scan:
+    folder = SCAN_DIR if scan else DL
+    if study:
+        folder, new = save_shared(before)
+        if not new:
+            diag('не сохранилось')
+            to_list()
+            return {**rec, 'error': 'файл не сохранился'}
+    elif scan:
         # у листа для картинки нет диалога: «Сохранить» молча пишет файл. Нажимать повторно только
         # если файла так и нет, иначе в галерее остаются копии «(2)», «(3)»
         for _ in range(3):
@@ -456,7 +540,6 @@ def export(it):
     if len(new) != 1:
         sys.exit(f'СТОП: ждал один новый файл, получил {new or "ни одного"}')
     src = new.pop()
-    folder = SCAN_DIR if scan else DL
     size = None
     for _ in range(40):  # переносить только дописанный файл
         previous, size = size, sh(f'stat -c %s {q(folder + "/" + src)}').strip()
@@ -486,7 +569,8 @@ def use(name):
 
 
 def run(limit, full=False):
-    global year, doc_deadline
+    global year, doc_deadline, diag_left
+    diag_left = DIAG_LIMIT
     year = time.localtime().tm_year
     print(f'=== {TITLE}')
     sh(f'mkdir -p {q(DEST)}')
@@ -496,28 +580,33 @@ def run(limit, full=False):
             done = json.load(f)
     have = {k for k, v in done.items() if 'file' in v}  # ошибки остаются в списке, но пробуем их заново
     since = ''  # пустая строка - весь список
-    if have and not full:
+    partial = f'{STORE}.partial'  # есть, пока весь список ни разу не пройден (прервали или запуск с limit)
+    if full or not have:
+        open(partial, 'w').close()
+    if have and not full and not os.path.exists(partial):
         newest = max(done[k]['date'] for k in have)
         since = (date.fromisoformat(newest) - timedelta(days=LOOKBACK_DAYS)).isoformat()
         print(f'выгружено раньше: {len(have)}, самый новый от {newest}; ищу новые с {since}')
     open_list()
-    ns = nodes()
+    ns = loaded_list()
     for _ in range(60):  # в начало списка
         sh('input swipe 628 800 628 2200 150')
         time.sleep(0.2)
-        new = nodes()
+        new = loaded_list()
         if new == ns:
             break
         ns = new
     count, still, last, skipping = 0, 0, None, False
     to_list.screen = None
     failures = 0
+    recognised, waited = False, 0
     while count < limit:
         try:
             ns, to_list.screen = to_list.screen or nodes(), None
             if not on_list(ns):
                 sys.exit('СТОП: приложение ушло со списка')
             cards = items(ns)
+            recognised = recognised or bool(cards)
             todo = [i for i in cards if i['key'] not in have and i['date'] >= since]
             if todo:
                 it = todo[0]
@@ -537,6 +626,8 @@ def run(limit, full=False):
                     json.dump(done, f, ensure_ascii=False, indent=1)
                 rec = done[it['key']]
                 count += 1
+                if 'error' in rec:
+                    diag('после ошибки')
                 print(count, it['date'], it['time'], it['title'], '->', rec.get('file') or rec['error'], flush=True)
                 if 'file' in rec:  # после ошибки export сам вернулся к списку
                     to_list()
@@ -544,6 +635,11 @@ def run(limit, full=False):
             if cards and max(c['date'] for c in cards) < since:
                 print('Дошли до уже выгруженного.')
                 break
+            if loading(ns) and waited < 60:  # подгружается продолжение: это ещё не конец списка
+                waited += 1
+                time.sleep(1)
+                continue
+            waited = 0
             if not skipping:
                 print('листаю список, ищу ещё не выгруженные', flush=True)
                 skipping = True
@@ -551,6 +647,11 @@ def run(limit, full=False):
             last = ns
             if still >= 4:
                 print('Конец списка.')
+                if not recognised:
+                    diag('карточки не распознаны')
+                    print('ни одной карточки не распознано - скрипт не понял этот список')
+                elif os.path.exists(partial):
+                    os.remove(partial)
                 break
             sh('input swipe 628 2000 628 900 1200')
             time.sleep(0.3)
@@ -558,6 +659,7 @@ def run(limit, full=False):
             failures += 1
             if failures > 5:
                 raise
+            diag('сбой')
             print(f'{stop.code}; пробую ещё раз ({failures} из 5)', flush=True)
             to_list.screen = None
             time.sleep(3)
@@ -577,7 +679,7 @@ def is_complete_pdf(path):
 
 
 def parse_pdfs():
-    """Дописать в json данные из PDF: показатели анализов (экран их обрезает) и текст протоколов."""
+    """Дописать в json данные из PDF: показатели анализов (экран их обрезает), текст протоколов и исследований."""
     if ON_DEVICE:  # телефон только скачивает PDF, разбор - на компьютере
         return
     try:
@@ -590,8 +692,8 @@ def parse_pdfs():
     import report  # на телефон копируется один export.py, разбор там не нужен
     with open(STORE, encoding='utf-8') as f:
         done = json.load(f)
-    visits = TITLE == 'Приёмы'
-    mark = 'from_pdf' if visits else 'tests'
+    as_text = TITLE != 'Анализы'
+    mark = 'from_pdf' if as_text else 'tests'
     folder = os.path.join(DATA_DIR, DEST.partition('/EMIAS')[2].lstrip('/'))
     fields = ('test', 'result', 'norm', 'deviation', 'criticality', 'unit')
     waiting = 0
@@ -603,7 +705,7 @@ def parse_pdfs():
             waiting += 1
             continue
         with pdfplumber.open(path) as pdf:
-            if visits:
+            if as_text:
                 v['text'] = [line for page in pdf.pages for line in (page.extract_text() or '').splitlines()]
                 v['from_pdf'] = True
                 continue
@@ -615,7 +717,7 @@ def parse_pdfs():
                         if len(cells) == len(fields) and cells[0] != 'Тест':
                             rows.append(dict(zip(fields, cells)))
             texts = [page.extract_text() or '' for page in pdf.pages]
-        if not visits:
+        if not as_text:
             rows = rows or report.rows_from_text([line for page in texts for line in page.splitlines()])
         if rows:
             v['tests'] = rows
@@ -623,8 +725,10 @@ def parse_pdfs():
         json.dump(done, f, ensure_ascii=False, indent=1)
     print(f"{os.path.basename(STORE)}: разобрано PDF {sum(mark in v for v in done.values())} из {len(done)}, "
           f"ждут синхронизации: {waiting}")
-    if not visits:
+    if not as_text:
         report.write(done, os.path.join(DATA_DIR, 'analyses.md'))
+    elif TITLE == 'Исследования':
+        report.write_studies(done, os.path.join(DATA_DIR, 'studies.md'))
 
 
 def merge_lists():
