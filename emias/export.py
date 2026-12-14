@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from datetime import date, timedelta
 
 sys.stdout.reconfigure(encoding='utf-8')
 ADB = shutil.which('adb') or os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
@@ -43,6 +44,38 @@ year = time.localtime().tm_year
 DOC_TIMEOUT = 150  # секунд на один документ: зависший экран должен стать записью об ошибке, а не многоминутной паузой
 doc_deadline = None
 EXPORT_EXT = ('.pdf', '.jpg', '.jpeg', '.png')  # сканы приходят картинкой, а не PDF
+# обычный запуск смотрит список только до уже выгруженного; результат может появиться позже своей даты,
+# поэтому с запасом: столько дней назад от самого нового выгруженного
+LOOKBACK_DAYS = 45
+
+
+class Log:
+    """Поток вывода, который дублируется в файл с отметками времени (папка logs синхронизируется на ПК)."""
+
+    def __init__(self, stream, file):
+        self.stream, self.file, self.line_start = stream, file, True
+
+    def write(self, text):
+        self.stream.write(text)
+        for part in text.splitlines(keepends=True):
+            if self.line_start:
+                self.file.write(time.strftime('%H:%M:%S '))
+            self.file.write(part)
+            self.line_start = part.endswith('\n')
+        self.file.flush()
+
+    def flush(self):
+        self.stream.flush()
+        self.file.flush()
+
+
+def start_log():
+    folder = os.path.join(DATA_DIR, 'logs')
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, time.strftime('emias-%Y-%m-%d_%H%M%S') + ('-phone' if ON_DEVICE else '-pc') + '.log')
+    file = open(path, 'w', encoding='utf-8')  # живёт до конца процесса: туда же пишется сообщение о выходе
+    sys.stdout, sys.stderr = Log(sys.stdout, file), Log(sys.stderr, file)
+    print(f'запуск: {" ".join(sys.argv[1:])}')
 
 
 class DocumentTimeout(Exception):
@@ -452,7 +485,7 @@ def use(name):
     DEST = '/sdcard/vkshare/EMIAS' + (f'/{sub}' if sub else '')
 
 
-def run(limit):
+def run(limit, full=False):
     global year, doc_deadline
     year = time.localtime().tm_year
     print(f'=== {TITLE}')
@@ -461,6 +494,11 @@ def run(limit):
     if os.path.exists(STORE):
         with open(STORE, encoding='utf-8') as f:
             done = {k: v for k, v in json.load(f).items() if 'file' in v}  # ошибки пробуем заново
+    since = ''  # пустая строка - весь список
+    if done and not full:
+        newest = max(v['date'] for v in done.values())
+        since = (date.fromisoformat(newest) - timedelta(days=LOOKBACK_DAYS)).isoformat()
+        print(f'выгружено раньше: {len(done)}, самый новый от {newest}; ищу новые с {since}')
     open_list()
     ns = nodes()
     for _ in range(60):  # в начало списка
@@ -478,7 +516,8 @@ def run(limit):
             ns, to_list.screen = to_list.screen or nodes(), None
             if not on_list(ns):
                 sys.exit('СТОП: приложение ушло со списка')
-            todo = [i for i in items(ns) if i['key'] not in done]
+            cards = items(ns)
+            todo = [i for i in cards if i['key'] not in done and i['date'] >= since]
             if todo:
                 it = todo[0]
                 info = {k: it[k] for k in ('title', 'who', 'date', 'time') if it[k]}
@@ -500,8 +539,11 @@ def run(limit):
                 if 'file' in rec:  # после ошибки export сам вернулся к списку
                     to_list()
                 continue
+            if cards and max(c['date'] for c in cards) < since:
+                print('Дошли до уже выгруженного.')
+                break
             if not skipping:
-                print('листаю список, ищу ещё не выгруженные (это может занять несколько минут)', flush=True)
+                print('листаю список, ищу ещё не выгруженные', flush=True)
                 skipping = True
             still = still + 1 if ns == last else 0
             last = ns
@@ -613,6 +655,8 @@ def parse_args() -> argparse.Namespace:
                         help='что выгружать; parse - только разобрать уже выгруженные PDF, телефон не нужен; '
                              'sync - только объединить списки на компьютере и телефоне')
     parser.add_argument('limit', nargs='?', type=int, default=10 ** 6, help='не больше стольких новых на раздел')
+    parser.add_argument('--full', action='store_true',
+                        help='пройти весь список, а не только новое (пропуски и не выгрузившиеся раньше)')
     args = parser.parse_args()
     if not args.section:
         parser.print_help()
@@ -630,6 +674,7 @@ def main():
             use(name)
             parse_pdfs()
         return
+    start_log()
     wait_for_phone()
     if not ON_DEVICE:
         devices = subprocess.run([ADB, 'devices'], capture_output=True, text=True).stdout.split('\n')[1:]
@@ -652,7 +697,7 @@ def main():
         merge_lists()
         for name in names:
             use(name)
-            run(limit)
+            run(limit, args.full)
     finally:
         sh(f'settings put global stay_on_while_plugged_in {stay_on if stay_on.isdigit() else 0}')
         sh(f'settings put global heads_up_notifications_enabled {heads_up}' if heads_up.isdigit()
