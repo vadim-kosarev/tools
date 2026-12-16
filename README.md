@@ -12,6 +12,7 @@ mindmap
     Self-hosted сервисы
       immich (фото, лица)
       frigate (видеонаблюдение, ANPR)
+      happ (VLESS-прокси из подписок)
       nginx (reverse proxy)
       prometheus (мониторинг)
       3x-ui-exporter
@@ -41,6 +42,7 @@ mindmap
 | --- | --- |
 | [`immich/`](immich/README.md) | Self-hosted фотохранилище (Docker). Плюс два собственных сервиса: [`face-finder`](immich/face-finder/README.md) — SPA для управления/объединения персон, `face-search` — поиск человека по фото лица (pgvector + Immich ML) |
 | [`frigate/`](frigate/README.md) | NVR для IP-камер: детекция объектов, ANPR, бэкап событий в Postgres |
+| [`happ/`](happ/README.md) | VLESS-прокси на хосте из подписок и прямых ссылок (Xray-core): пинг, проверка трафика, переключение при отказе, дашборд |
 | `nginx/` | Кастомный образ nginx (reverse proxy + dnsmasq/hostapd для роутинга) |
 | [`prometheus/`](prometheus/README.md) | Мониторинг: Prometheus + экспортеры (windows_exporter, iperf, internet-access) |
 | `3x-ui-exporter/` | Патч entrypoint для `m4l3vich/3x-ui-prometheus-exporter` (совместимость со старыми версиями 3x-ui) |

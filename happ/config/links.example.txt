@@ -1,0 +1,5 @@
+# Copy to links.txt. One entry per line, order is priority.
+# Subscription URL (plain or base64 list of links):
+# https://example.com/sub/your-token
+# Direct link:
+# vless://uuid@example.com:443?type=tcp&security=reality&sni=example.org&pbk=KEY&sid=ab12&flow=xtls-rprx-vision#my-server
