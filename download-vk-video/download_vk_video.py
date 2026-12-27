@@ -1,8 +1,15 @@
 """Download VK/Boosty/etc video+audio CDN streams and mux them into one mp4.
 
+Quick start:
+  1. Browser DevTools -> Network tab -> record -> open/reload the page, play the
+     video and seek to the middle -> right-click the request list -> "Save all as
+     HAR with content" -> save the file next to this script.
+  2. python download_vk_video.py download
+
 Commands:
-  download  fetch --video-url (+ optional --audio-url) and merge with ffmpeg
-  scan-har  scan a HAR export for candidate video+audio CDN URLs, print [job] blocks
+  download  fetch --video-url (+ optional --audio-url), or auto-scan a HAR next to
+            the script, and merge with ffmpeg
+  scan-har  scan a HAR export for candidate video+audio CDN URLs, print job blocks
   list      list commands
   help      show this help
 """
