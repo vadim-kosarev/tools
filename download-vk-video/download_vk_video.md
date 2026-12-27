@@ -91,7 +91,9 @@ python download_vk_video.py download --site boosty `
 | --- | --- | --- | --- |
 | `--headers-dir` | `download_vk_video.config.headers-dir` | `.` | папка с `headers-<site>.txt` |
 | `--output-dir` | `download_vk_video.config.output-dir` | `.` | папка для результатов |
-| `--ffmpeg-path` | `download_vk_video.config.ffmpeg-path` | `C:/tools/ffmpeg.exe` | путь к `ffmpeg.exe` (если не найден — ищется в `PATH`) |
+| `--ffmpeg-path` | `download_vk_video.config.ffmpeg-path` | `C:/tools/ffmpeg-9.1-full_build/bin/ffmpeg.exe` | путь к `ffmpeg.exe` (если не найден — ищется в `PATH`) |
+| `--auto-transcode` | `download_vk_video.config.auto-transcode` | `false` | см. «Видео не показывает Smart TV» ниже |
+| `--har-glob` | `download_vk_video.config.har-glob` | `*.har` | маска для авто-поиска HAR рядом со скриптом |
 | `--timeout` | `download_vk_video.config.timeout` | `30` | таймаут запроса, сек |
 | `--retries` | `download_vk_video.config.retries` | `5` | повторов на поток при сетевой ошибке |
 | `--retry-backoff` | `download_vk_video.config.retry-backoff` | `2` | база экспоненциальной задержки между повторами, сек |
@@ -100,6 +102,22 @@ python download_vk_video.py download --site boosty `
 `--headers-file` задаёт конкретный файл заголовков напрямую, в обход `--headers-dir`/`--site`.
 
 Плеер сам качает поток кусками по ~1 МБ (`bytes=start-end` в query), поэтому пойманная в DevTools ссылка покрывает только один такой кусок. Скрипт перед скачиванием сам расширяет `bytes=` до `0-<full-range-bytes>` (по умолчанию 2 000 000 000), чтобы забрать весь поток одним запросом — подпись CDN (`sig=...`) на это не завязана. Отключить расширение (например, если для конкретного сайта это ломает подпись) — `--full-range-bytes 0`.
+
+## Видео не показывает Smart TV
+
+Видео с `vkvideo.ru`/подобных часто приходит в WebM (кодек VP9 или даже AV1), просто упакованное в `.mp4` без перекодирования (`-c:v copy`) — контейнер `.mp4`, а кодек внутри декодирует далеко не каждый плеер, особенно Smart TV. По умолчанию скрипт это не чинит (`--auto-transcode false`) — склейка идёт быстро, без потери качества, но если файл не показывает именно на TV — включить перекодирование в H.264 (`-c:v libx264 -crf 20`, так понимает практически любой плеер):
+
+```powershell
+python download_vk_video.py download --auto-transcode true
+```
+
+Перекодирование включается только если скачанное видео реально в WebM-контейнере (проверяется по магическим байтам файла, а не по расширению) — на уже-H.264-видео флаг ничего не поменяет. Дольше по времени (полное перекодирование, не просто копирование потока) и грузит CPU.
+
+Если видео уже скачано и просто нужно перегнать существующий файл в H.264 — то же самое можно сделать отдельной командой ffmpeg, без повторного скачивания:
+
+```powershell
+ffmpeg -i "video.FINAL.mp4" -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -c:a copy "video.H264.mp4"
+```
 
 ## Логи
 

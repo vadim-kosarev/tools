@@ -29,7 +29,11 @@ class Settings(BaseModel):
 
     headers_dir: str = Field(".", description="directory with headers-<site>.txt files, relative to the script")
     output_dir: str = Field(".", description="directory for downloaded and merged files, relative to the script")
-    ffmpeg_path: str = Field("C:/tools/ffmpeg.exe", description="path to ffmpeg.exe, falls back to PATH if missing")
+    ffmpeg_path: str = Field("C:/tools/ffmpeg-9.1-full_build/bin/ffmpeg.exe",
+                              description="path to ffmpeg.exe, falls back to PATH if missing")
+    auto_transcode: bool = Field(
+        False, description="when the downloaded video is WebM (vp8/vp9/av1), re-encode it to H.264 so players "
+                            "that can't decode vp8/vp9/av1 (most smart TVs) can show it; off always stream-copies")
     timeout: float = Field(30.0, description="per-request timeout in seconds")
     retries: int = Field(5, ge=0, description="retries per stream before giving up")
     retry_backoff: float = Field(2.0, ge=0, description="base delay in seconds for exponential backoff between retries")
@@ -257,7 +261,22 @@ async def download_stream(
             await asyncio.sleep(delay)
 
 
-async def merge_streams(ffmpeg_path: str, inputs: list[Path], output: Path, *, force: bool) -> None:
+WEBM_MAGIC = b"\x1a\x45\xdf\xa3"
+
+
+def is_webm(path: Path) -> bool:
+    """WebM/Matroska (EBML header) almost always carries VP8/VP9/AV1, codecs most smart
+    TVs can't decode even when the bytes are put in an .mp4 container; detect from the
+    file's own magic bytes rather than trusting the extension we gave it on download."""
+    try:
+        with path.open("rb") as fh:
+            return fh.read(4) == WEBM_MAGIC
+    except OSError:
+        return False
+
+
+async def merge_streams(ffmpeg_path: str, inputs: list[Path], output: Path, *, force: bool,
+                         transcode_video: bool) -> None:
     if output.exists() and not force:
         logger.info("skip merge, %s already exists", output.name)
         return
@@ -267,9 +286,13 @@ async def merge_streams(ffmpeg_path: str, inputs: list[Path], output: Path, *, f
     command = [ffmpeg_path, "-y"]
     for path in inputs:
         command += ["-i", str(path)]
-    command += ["-c:v", "copy", "-c:a", "copy", "-f", container_format, str(part)]
+    if transcode_video:
+        command += ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p"]
+    else:
+        command += ["-c:v", "copy"]
+    command += ["-c:a", "copy", "-f", container_format, str(part)]
 
-    logger.info("merging into %s", output.name)
+    logger.info("merging into %s%s", output.name, " (re-encoding video to H.264)" if transcode_video else "")
     process = await asyncio.create_subprocess_exec(
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     _, stderr = await process.communicate()
@@ -413,7 +436,8 @@ async def run_job(
         await asyncio.gather(*tasks)
 
     inputs = [path for path in (video_path, audio_path) if path is not None]
-    await merge_streams(ffmpeg_path, inputs, final_path, force=force)
+    transcode_video = bool(video_path and settings.auto_transcode and is_webm(video_path))
+    await merge_streams(ffmpeg_path, inputs, final_path, force=force, transcode_video=transcode_video)
 
     if not keep_parts:
         for path in inputs:
