@@ -1,0 +1,9 @@
+.env
+job.ini
+*.har
+logs/
+*.VIDEO.webm
+*.AUDIO.webm
+*.FINAL.mp4
+*.m4a
+*.part
