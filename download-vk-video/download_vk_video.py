@@ -132,8 +132,9 @@ import os
 import re
 import shutil
 import time
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
 
 import httpx
 from dotenv import load_dotenv
@@ -305,6 +306,29 @@ async def merge_streams(ffmpeg_path: str, inputs: list[Path], output: Path, *, f
 
 CDN_HOST_RE = re.compile(r"(^|\.)(mycdn\.me|okcdn\.ru)$", re.IGNORECASE)
 CONTENT_RANGE_TOTAL_RE = re.compile(r"/(\d+)\s*$")
+TITLE_TRACKER_HOSTS = {"top-fwz1.mail.ru"}
+INVALID_FILENAME_CHARS_RE = re.compile(r'[\\/:*?"<>|]')
+
+
+def sanitize_filename(name: str) -> str:
+    return INVALID_FILENAME_CHARS_RE.sub("_", name).strip()
+
+
+def extract_tracker_titles(entries: list[dict]) -> list[tuple[datetime, str]]:
+    """Analytics beacons (e.g. mail.ru's top-fwz1 "top100" counter) carry the page title
+    in their query string; the HAR has no other reliable source for it (the page's own
+    document/API responses are usually not captured with "Save all as HAR with content")."""
+    titles = []
+    for entry in entries:
+        url = entry["request"]["url"]
+        if (urlparse(url).hostname or "") not in TITLE_TRACKER_HOSTS:
+            continue
+        query = urlparse(url).query
+        params = dict(p.split("=", 1) for p in query.split(";") if "=" in p)
+        title = unquote(params.get("title", "")).strip()
+        if title:
+            titles.append((datetime.fromisoformat(entry["startedDateTime"].replace("Z", "+00:00")), title))
+    return titles
 
 
 def scan_har(path: Path) -> dict[str, dict]:
@@ -312,6 +336,7 @@ def scan_har(path: Path) -> dict[str, dict]:
     and carries the real response Content-Type/Content-Range headers, so it classifies
     video/audio and picks the best-quality rendition more reliably than a console script."""
     entries = json.loads(path.read_text(encoding="utf-8"))["log"]["entries"]
+    tracker_titles = extract_tracker_titles(entries)
 
     candidates: dict[tuple[str, str, str], dict] = {}
     for entry in entries:
@@ -340,19 +365,24 @@ def scan_har(path: Path) -> dict[str, dict]:
         range_match = CONTENT_RANGE_TOTAL_RE.search(resp_headers.get("content-range", ""))
         total_size = int(range_match.group(1)) if range_match else 0
 
+        started = datetime.fromisoformat(entry["startedDateTime"].replace("Z", "+00:00"))
         key = (video_id, kind, variant)
         prev = candidates.get(key)
         if prev is None or total_size > prev["total_size"]:
             candidates[key] = {"id": video_id, "site": site, "kind": kind, "variant": variant,
-                                "total_size": total_size, "url": url}
+                                "total_size": total_size, "url": url, "started": started}
 
     by_id: dict[str, dict] = {}
     for item in candidates.values():
-        bucket = by_id.setdefault(item["id"], {"site": item["site"], "video": [], "audio": []})
+        bucket = by_id.setdefault(item["id"], {"site": item["site"], "video": [], "audio": [], "started": item["started"]})
         bucket[item["kind"]].append(item)
+        bucket["started"] = min(bucket["started"], item["started"])
     for bucket in by_id.values():
         bucket["video"].sort(key=lambda it: it["total_size"], reverse=True)
         bucket["audio"].sort(key=lambda it: it["total_size"], reverse=True)
+        bucket["title"] = None
+        if tracker_titles:
+            _, bucket["title"] = min(tracker_titles, key=lambda t: abs((t[0] - bucket["started"]).total_seconds()))
     return by_id
 
 
@@ -364,6 +394,8 @@ def cmd_scan_har(path: Path) -> None:
 
     for video_id, bucket in by_id.items():
         print(f"\n--- id {video_id} ({bucket['site']}) ---")
+        if bucket["title"]:
+            print(f"# title: {bucket['title']}")
         print("[job]")
         print(f"site = {bucket['site']}")
         if bucket["video"]:
@@ -483,9 +515,10 @@ async def cmd_download(settings: Settings, args: argparse.Namespace) -> None:
         job_audio_url = bucket["audio"][0]["url"] if bucket["audio"] else None
         if not job_video_url and not job_audio_url:
             continue
+        job_output = f"{job_site}_{sanitize_filename(bucket['title'])}" if bucket["title"] else None
         try:
             await run_job(settings, ffmpeg_path, site=job_site, video_url=job_video_url,
-                          audio_url=job_audio_url, output=None, force=args.force,
+                          audio_url=job_audio_url, output=job_output, force=args.force,
                           keep_parts=args.keep_parts, headers_file_override=args.headers_file)
         except Exception:
             failures += 1
