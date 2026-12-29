@@ -24,12 +24,12 @@ cat > "$PREFIX/bin/emias" <<'WRAPPER'
 termux-wake-lock
 trap termux-wake-unlock EXIT
 [ $# -gt 0 ] || set -- all
-python -u "$HOME/emias/export.py" "$@" 2>&1 | tee -i /sdcard/vkshare/EMIAS/termux/log.txt
+python -u "$HOME/emias/export.py" "$@"
 WRAPPER
 chmod +x "$PREFIX/bin/emias"
 
-for section in visits analyses all; do
+for section in visits analyses studies all; do
     printf '#!/data/data/com.termux/files/usr/bin/bash\nemias %s\nread -p "Enter - закрыть"\n' "$section" > "$HOME/.shortcuts/emias-$section"
     chmod +x "$HOME/.shortcuts/emias-$section"
 done
-echo "Готово. Команды: emias, emias visits, emias analyses 3"
+echo "Готово. Команды: emias, emias visits, emias analyses 3, emias studies"

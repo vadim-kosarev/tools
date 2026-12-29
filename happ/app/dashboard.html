@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>happ</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --ok: #2e9e57; --warn: #c58a0a; --bad: #d04a3a; }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1200px; padding: 16px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  .head { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+  .head b { font-size: 18px; }
+  .muted { color: var(--muted); }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: left; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: inherit; }
+  th[aria-sort="ascending"]::after { content: " \25B2"; font-size: 9px; }
+  th[aria-sort="descending"]::after { content: " \25BC"; font-size: 9px; }
+  button { font: inherit; padding: 0 8px; cursor: pointer; }
+  svg { width: 16px; height: 16px; vertical-align: -3px; fill: none; stroke: currentColor;
+    stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 5px;
+    color: var(--muted); }
+  .icon:hover:enabled { border-color: currentColor; background: #8882; }
+  .icon:disabled { cursor: default; border-color: transparent; }
+  .act { display: inline-flex; gap: 6px; align-items: center; background: none; color: inherit;
+    border: 1px solid transparent; border-radius: 6px; padding: 1px 6px; margin: -2px -7px;
+    font-weight: inherit; }
+  .act svg { width: 12px; height: 12px; color: var(--muted); opacity: .5; }
+  .act:hover:enabled { border-color: var(--line); background: #8882; }
+  .act:hover svg { opacity: 1; }
+  .act.ok { color: var(--ok); } .act.bad { color: var(--bad); }
+  .act:disabled { cursor: progress; }
+  .act.busy svg { opacity: 1; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .proxy { margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .proxy code { font-size: 15px; user-select: all; }
+  .legend { margin: 0 0 6px; } .legend span { margin-right: 14px; white-space: nowrap; }
+  tr.current td { background: #2e9e5733; font-weight: 600; }
+  tr.current td:first-child { box-shadow: inset 5px 0 0 var(--ok); }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<div class="head proxy">
+  <span>Настрой прокси:</span>
+  <code id="proxy">...</code>
+  <span class="muted">HTTP и SOCKS5 на одном порту, без пароля</span>
+  <button type="button" data-scheme="http">копировать http://</button>
+  <button type="button" data-scheme="socks5">копировать socks5://</button>
+  <span id="proxy-note" class="warn"></span>
+</div>
+<div class="head">
+  <b id="status">...</b>
+  <div class="muted" id="details"></div>
+  <div id="choice"></div>
+  <button id="auto" hidden>Автовыбор</button>
+</div>
+
+<h2>Подписки</h2>
+<div class="wrap"><table>
+  <thead><tr><th>Источник</th><th>Тип</th><th>Ссылок</th><th>Пропущено</th><th>Обновлено</th><th>Ошибка</th></tr></thead>
+  <tbody id="sources"></tbody>
+</table></div>
+
+<h2>Ссылки</h2>
+<div class="legend muted" id="legend"></div>
+<div class="legend"><button type="button" id="ping-all">Пинг всех</button>
+  <span class="muted">клик по пингу проверяет пинг ссылки, по трафику или скорости - замеряет ее</span></div>
+<div class="wrap"><table>
+  <thead><tr><th></th><th>Имя</th><th>Сервер</th><th>Транспорт</th><th>Пинг</th><th>Адресов</th>
+    <th>Трафик</th><th>Скорость</th><th>Проверен</th><th>Источник</th><th>Ошибка</th></tr></thead>
+  <tbody id="links"></tbody>
+</table></div>
+
+<h2>События</h2>
+<div class="wrap"><table><tbody id="events"></tbody></table></div>
+
+<script>
+const PHASES = {starting: "запуск", loading: "загрузка подписок", ping: "пинг ссылок",
+  traffic: "проверка трафика", connected: "подключено", waiting: "рабочих ссылок нет, жду"};
+// Status of a link: hint, color class, SVG drawing.
+const STATUSES = {
+  active: ["подключено", "ok", '<circle cx="8" cy="8" r="7"/><path d="M4.5 8.3l2.4 2.4 4.6-5"/>'],
+  alive: ["пинг есть", "ok", '<path d="M5 3l8 5-8 5z"/>'],
+  "no traffic": ["нет трафика", "warn", '<path d="M8 2l6.5 12h-13z"/><path d="M8 6.5v3M8 12v.1"/>'],
+  dead: ["не отвечает", "bad", '<path d="M4 4l8 8M12 4l-8 8"/>'],
+  invalid: ["ошибка в ссылке", "bad", '<circle cx="8" cy="8" r="7"/><path d="M8 4.5v4M8 11.5v.1"/>'],
+  new: ["еще не проверена", "", '<circle cx="8" cy="8" r="6" stroke-dasharray="3 3"/>'],
+};
+const REFRESH = '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 1.5v3h-3"/>';
+const svg = drawing => `<svg viewBox="0 0 16 16" aria-hidden="true">${drawing}</svg>`;
+let now = 0;
+let lastData = null;
+
+// What each column is sorted by; null and "" always go to the bottom.
+const STATUS_ORDER = Object.keys(STATUSES);
+const SORT_KEYS = {
+  sources: [s => s.label, s => s.kind, s => s.links, s => s.skipped, s => s.updated_at, s => s.error],
+  links: [l => STATUS_ORDER.indexOf(l.status), l => l.name, l => l.server, l => l.transport,
+    l => l.ping_ms, l => l.ping_total ? l.ping_ok : null, l => l.traffic_kb, l => l.speed_mbps,
+    l => l.pinged_at, l => l.source, l => l.error],
+};
+const sorting = {};  // table id -> {column, direction}; absent means the original order
+
+function sorted(id, items) {
+  const order = sorting[id];
+  if (!order) return items;
+  const value = SORT_KEYS[id][order.column];
+  const empty = v => v === null || v === "";
+  return [...items].sort((a, b) => {
+    const x = value(a), y = value(b);
+    if (empty(x) || empty(y)) return empty(x) - empty(y);
+    const result = typeof x === "string" ? x.localeCompare(y, "ru", {numeric: true}) : x - y;
+    return result * order.direction;
+  });
+}
+
+// asc -> desc -> none
+function toggleSort(id, column) {
+  const order = sorting[id];
+  if (order?.column !== column) sorting[id] = {column, direction: 1};
+  else if (order.direction === 1) order.direction = -1;
+  else delete sorting[id];
+  for (const [index, th] of headers(id).entries()) {
+    const active = sorting[id]?.column === index;
+    if (active) th.setAttribute("aria-sort", sorting[id].direction === 1 ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
+  }
+  if (lastData) render(lastData);
+}
+
+const byId = id => document.getElementById(id);
+const headers = id => [...byId(id).closest("table").tHead.rows[0].cells];
+const ago = at => {
+  if (!at) return "-";
+  const s = Math.max(0, Math.round(now - at));
+  return s < 60 ? s + " с назад" : s < 3600 ? Math.floor(s / 60) + " мин назад" : Math.floor(s / 3600) + " ч назад";
+};
+// Names come from third party subscriptions, so only textContent is used.
+// Cells are updated in place: a rebuilt button would swallow a click.
+function fill(id, rows, rowClass = () => "") {
+  const body = byId(id);
+  while (body.rows.length > rows.length) body.deleteRow(-1);
+  rows.forEach((cells, row) => {
+    const tr = body.rows[row] ?? body.insertRow();
+    tr.className = rowClass(row);
+    cells.forEach((cell, column) => {
+      const td = tr.cells[column] ?? tr.insertCell();
+      if (cell && cell.icon !== undefined) {
+        let button = td.querySelector("button");
+        if (!button) {
+          button = document.createElement("button");
+          button.type = "button";
+          button.onclick = () => choose(button.dataset.key);
+          td.replaceChildren(button);
+        }
+        button.dataset.key = cell.key;
+        // The drawing comes from the constant table above, never from a subscription.
+        if (button.dataset.icon !== cell.icon) {
+          button.dataset.icon = cell.icon;
+          button.innerHTML = svg(STATUSES[cell.icon][2]);
+        }
+        button.className = "icon " + STATUSES[cell.icon][1];
+        button.title = cell.title;
+        button.setAttribute("aria-label", cell.title);
+        button.disabled = cell.disabled;
+        return;
+      }
+      if (cell && cell.action !== undefined) {
+        let button = td.querySelector("button");
+        if (!button) {
+          button = document.createElement("button");
+          button.type = "button";
+          button.innerHTML = "<span></span>" + svg(REFRESH);
+          button.onclick = () => check(button.dataset.key, button.dataset.action);
+          td.replaceChildren(button);
+        }
+        button.dataset.key = cell.key;
+        button.dataset.action = cell.action;
+        button.firstChild.textContent = cell.text;
+        button.className = `act ${cell.cls ?? ""}${cell.busy ? " busy" : ""}`;
+        button.title = cell.title;
+        button.disabled = cell.busy;
+        return;
+      }
+      const [text, cls] = Array.isArray(cell) ? cell : [cell, ""];
+      td.textContent = text ?? "-";
+      td.className = cls;
+    });
+  });
+}
+
+async function send(path, body) {
+  try {
+    const response = await fetch(path, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!response.ok) throw new Error(response.status);
+    return true;
+  } catch (error) {
+    byId("choice").textContent = "не удалось отправить запрос";
+    return false;
+  }
+}
+
+async function choose(key) {
+  if (await send("api/select", {key})) byId("choice").textContent = "запрос принят";
+}
+
+async function check(key, kind) {
+  await send("api/check", {key, kind});
+}
+byId("ping-all").onclick = () => check(null, "ping");
+byId("auto").onclick = () => choose(null);
+// navigator.clipboard exists only on localhost and HTTPS, the LAN needs the old way.
+async function copy(text) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const field = document.createElement("textarea");
+  field.value = text;
+  document.body.append(field);
+  field.select();
+  const done = document.execCommand("copy");
+  field.remove();
+  if (!done) throw new Error("copy failed");
+}
+for (const button of document.querySelectorAll("[data-scheme]")) {
+  button.onclick = async () => {
+    const url = `${button.dataset.scheme}://${byId("proxy").textContent}`;
+    try {
+      await copy(url);
+      byId("proxy-note").textContent = "скопировано: " + url;
+    } catch (error) {
+      byId("proxy-note").textContent = "не скопировалось, выдели адрес вручную";
+    }
+    setTimeout(() => byId("proxy-note").textContent = "", 3000);
+  };
+}
+for (const id of Object.keys(SORT_KEYS)) {
+  headers(id).forEach((th, column) => {
+    th.className = "sortable";
+    th.title = "сортировать";
+    th.onclick = () => toggleSort(id, column);
+  });
+}
+for (const [hint, cls, drawing] of Object.values(STATUSES)) {
+  const item = document.createElement("span");
+  item.innerHTML = `<b class="${cls}">${svg(drawing)}</b> ${hint}`;
+  byId("legend").append(item);
+}
+
+function render(data) {
+  lastData = data;
+  now = data.now;
+  const active = data.active;
+  // Bound to all interfaces: the address is the one this page was opened by.
+  byId("proxy").textContent = data.public_proxy.replace("0.0.0.0", location.hostname);
+  const status = byId("status");
+  status.textContent = active ? "Подключено: " + active.name : PHASES[data.phase] ?? data.phase;
+  status.className = active ? (active.failures ? "warn" : "ok") : "warn";
+  byId("details").textContent = active
+    ? `пинг ${active.ping_ms ?? "-"} мс, подключено ${ago(active.since)}, проверено ${ago(active.checked_at)}, сбоев подряд ${active.failures}`
+    : `прокси пока не отвечает, сервис запущен ${ago(data.started_at)}`;
+  const nameOf = key => data.links.find(l => l.key === key)?.name ?? key;
+  byId("choice").textContent = data.pending !== null
+    ? (data.pending ? "переключаюсь на: " + nameOf(data.pending) : "возвращаюсь к автовыбору")
+    : data.pinned ? "выбрано вручную: " + nameOf(data.pinned) : "режим: автовыбор";
+  byId("auto").hidden = !data.pinned;
+  fill("sources", sorted("sources", data.sources).map(s => [s.label, s.kind === "direct" ? "прямые ссылки" : "подписка",
+    s.links, s.skipped, ago(s.updated_at), [s.error || "-", s.error ? "bad" : ""]]));
+  // Unsorted: the connected link goes first, the others keep their priority order.
+  const links = sorting.links ? sorted("links", data.links)
+    : [...data.links].sort((a, b) => (b.key === active?.key) - (a.key === active?.key));
+  fill("links", links.map(l => {
+    const icon = l.key === active?.key ? "active" : l.status in STATUSES ? l.status : "new";
+    const hint = STATUSES[icon][0];
+    return [
+    {icon, key: l.key, title: icon === "active" ? hint : hint + ", нажми, чтобы подключить",
+      disabled: icon === "active" || data.pending !== null},
+    l.name, l.server, l.transport,
+    {action: "ping", key: l.key, busy: l.pinging, title: "проверить пинг",
+      text: l.ping_ms === null ? "-" : l.ping_ms + " мс"},
+    l.ping_total ? l.ping_ok + "/" + l.ping_total : "-",
+    {action: "traffic", key: l.key, busy: l.measuring, title: "проверить трафик и скорость",
+      text: l.traffic_ok === null ? "-" : `${l.traffic_ok ? "идет" : "нет"} (${l.traffic_kb} КБ)`,
+      cls: l.traffic_ok === null ? "" : l.traffic_ok ? "ok" : "bad"},
+    {action: "traffic", key: l.key, busy: l.measuring, title: "проверить трафик и скорость",
+      text: l.speed_mbps === null ? "-" : `${l.speed_mbps} Мбит/с (${l.traffic_method})`},
+    ago(l.pinged_at), l.source, l.error || "-"];
+  }),
+    row => links[row].key === active?.key ? "current" : "");
+  fill("events", data.events.map(e => [[new Date(e.at * 1000).toLocaleString("ru-RU"), "muted"],
+    [e.message, e.level === "ERROR" ? "bad" : e.level === "WARNING" ? "warn" : ""]]));
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("api/state", {signal: AbortSignal.timeout(5000)});
+    render(await response.json());
+  } catch (error) {
+    byId("status").textContent = "нет связи с сервисом";
+    byId("status").className = "bad";
+  }
+  setTimeout(refresh, 3000);
+}
+refresh();
+</script>
+</body>
+</html>

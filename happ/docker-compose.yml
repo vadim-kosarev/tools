@@ -1,0 +1,27 @@
+name: happ
+
+services:
+  happ:
+    build: .
+    image: happ:latest
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # The container cannot see the published port, the dashboard shows this value.
+      happ.config.public-proxy: "${HAPP_BIND:-127.0.0.1}:${HAPP_PROXY_PORT:-11808}"
+    ports:
+      # Loopback only: the proxy has no authentication.
+      - "${HAPP_BIND:-127.0.0.1}:${HAPP_PROXY_PORT:-11808}:10808"
+      - "${HAPP_BIND:-127.0.0.1}:${HAPP_DASHBOARD_PORT:-11880}:8080"
+    volumes:
+      - ./config:/config:ro
+      - ./state:/app/state
+      - ./logs:/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"

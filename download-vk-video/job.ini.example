@@ -1,0 +1,10 @@
+[job]
+site = boosty
+video-url = https://vd331.okcdn.ru/?...&ct=11&...
+audio-url = https://vd331.okcdn.ru/?...&ct=12&...
+output = my_video
+
+# HLS-сайты (PREMIER/Rutube и подобные): вместо video-url/audio-url один сегмент .ts,
+# остальные вычисляются из него и докачиваются (video-url/audio-url в этом случае не нужны)
+# site = premier
+# hls-url = https://river-4-454.rtbcdn.ru/hls-vod/vod:premier/.../seg-68-v1-a1.ts

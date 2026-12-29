@@ -1,0 +1,4 @@
+.env
+config/links.txt
+state/
+logs/

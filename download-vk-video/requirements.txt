@@ -1,0 +1,4 @@
+httpx>=0.28
+pydantic>=2.9
+python-dotenv>=1.0
+rich-argparse>=1.6
