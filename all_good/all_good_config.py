@@ -79,7 +79,7 @@ VIDEO_EXTENSIONS = {
 }
 
 AUDIO_EXTENSIONS = {
-    '.mp3', '.wav',
+    '.mp3', '.wav', '.amr', '.opus',
 }
 
 # Суффикс выходного файла с таймстампами: <имя_видео>.gigaam-<revision>.segments.txt
